@@ -70,3 +70,23 @@
   (512 MiB by default). The host makes typed calls from its checked plan and
   supplies fresh invocation authority. Compiled dependencies and native
   system libraries are accounted for in the build key and runtime profile.
+- **S11. Worker scaffold.** The standalone project plan pins Linen to an exact
+  commit and selects the caller's Lean toolchain. It supplies Lake files,
+  an ignore rule, and a standard JSON-RPC stdio wrapper for the empty effect
+  row. Existing incompatible scaffold files cause refusal, existing ignore
+  rules are preserved, and an identical scaffold needs no edits. The host
+  supplies scoped reads and applies the plan. The author supplies the typed
+  contract, codecs, and implementation at the two standard source paths.
+- **S12. Inspection and portable invocation.** Inspection verifies the signed
+  manifest across targets, can check compiled payload bytes, and checks attached
+  authoring records against the signed intent, policy and contract digests.
+  The CLI accepts JSON values, positional argument arrays or JSON-RPC over
+  bounded input lines. HTTP serves positional JSON and pinned JSON-RPC on
+  loopback. Execution uses an independently selected, host-target runtime and
+  retains admitted bytes until its worker closes.
+- **S13. Precompiled reactive graphs.** Operator plans bind named functions to
+  exact packages or to releases in an independently pinned admitted closure.
+  All placements are admitted before graph evaluation. A run reuses scoped
+  worker processes and retains its exact selections. The next run can load a
+  new plan without compiling. Observable edges carry JSON values with worker
+  codec validation. The runner preserves exact numeric event and result values.

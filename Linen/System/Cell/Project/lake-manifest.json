@@ -1,0 +1,16 @@
+{"version": "1.3.0",
+ "packagesDir": ".lake/packages",
+ "packages":
+ [{"url": "https://github.com/typednotes/linen",
+   "type": "git",
+   "subDir": null,
+   "scope": "",
+   "rev": "bcfec9a81d6e738ecb273f89e2102b4712d8e160",
+   "name": "linen",
+   "manifestFile": "lake-manifest.json",
+   "inputRev": "bcfec9a81d6e738ecb273f89e2102b4712d8e160",
+   "inherited": false,
+   "configFile": "lakefile.lean"}],
+ "name": "cell",
+ "lakeDir": ".lake",
+ "fixedToolchain": false}

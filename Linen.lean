@@ -594,6 +594,8 @@ import Linen.System.Process
 import Linen.System.Worker
 import Linen.System.Cell.Version
 import Linen.System.Cell
+import Linen.System.Cell.Project
+import Linen.System.Cell.Reactive
 import Linen.System.LakeLog
 import Linen.System.Git.Remote
 import Linen.System.GitFn

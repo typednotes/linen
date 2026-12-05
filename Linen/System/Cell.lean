@@ -383,6 +383,21 @@ Use `openPackage` on the selected variant to verify its worker before execution.
 def inspectPackage (pin : Ref .manifest) (keyring : FilePath) (location : Location) : IO Attested :=
   attest pin keyring location none
 
+/-- Read fixed authoring records whose bytes are bound by the authenticated manifest.
+    The intent record may carry the natural-language intent, source snapshot and docs.
+    Older packages without these attachments remain inspectable by manifest. -/
+def Attested.readRecords (package : Attested) : IO Json := do
+  let read (file : String) (digest : Digest) : IO Json := do
+    let bytes ← package.location.read file (4 * 1024 * 1024)
+    unless (← Digest.ofBytes bytes) == digest do
+      throw (IO.userError s!"cell record {file} does not match the manifest")
+    IO.ofExcept ((Json.parse (← requireUtf8 bytes)).mapError IO.userError)
+  let revision := package.manifest.revision
+  return Json.mkObj [
+    ("intent", ← read "intent.json" revision.intentSha256.digest),
+    ("constraints", ← read "constraints.json" revision.constraintsSha256.digest),
+    ("contract", ← read "contract.json" revision.contractSha256.digest)]
+
 private structure CatalogEntry where
   release : Release
   package : Attested
@@ -425,6 +440,7 @@ structure ReleaseQuery where
   contract : Ref .contract
   /-- The approved platform policy. -/
   policy : Ref .policy
+  deriving ToJson, FromJson
 
 private def CatalogEntry.matches (entry : CatalogEntry) (query : ReleaseQuery) : Bool :=
   let m := entry.package.manifest
@@ -576,10 +592,15 @@ def Manifest.makeFromFile (revision : Revision) (inputs : BuildInputs) (runtime 
     (worker : FilePath) : IO Manifest := do
   Manifest.make revision inputs runtime (← readFile worker maxArtifactBytes)
 
-private def loadWorker (signed : Attested) : IO Verified := do
+/-- Read a checked payload for inspection, regardless of its target. This does not
+    grant a handle for execution or admit any dependency closure. -/
+def Attested.readWorker (signed : Attested) : IO ByteArray := do
   let bytes ← signed.location.read "worker" signed.manifest.artifactBytes
   checkArtifact signed.manifest bytes
-  return ⟨signed.manifest, signed.pin, bytes⟩
+  return bytes
+
+private def loadWorker (signed : Attested) : IO Verified := do
+  return ⟨signed.manifest, signed.pin, ← signed.readWorker⟩
 
 /-- Admit a single worker with fixed files `manifest.json`, `manifest.asc` and
 `worker`. Packages with dependencies require an admitted lock. Local reads
@@ -699,19 +720,33 @@ private def Verified.checkCodecs (worker : Verified) (codecs : Codecs sig) : IO 
       codecs.id == worker.manifest.runtime.codecSha256 do
     throw (IO.userError "the Lean contract or codecs do not match the cell")
 
-/-- Run several typed calls on one worker process. Stage the verified bytes in
-the host's private temporary directory. Each run owns and reaps its process. -/
-def Verified.runLocal (package : Verified) (codecs : Codecs sig) (action : Local sig .open_ post α) : IO α := do
-  package.checkCodecs codecs
+private def Verified.withWorker (package : Verified) (use : System.Worker.Worker → IO α) : IO α := do
   IO.FS.withTempDir fun dir => do
     let executable := dir / "worker"
     IO.FS.writeBinFile executable package.artifact
     let mode ← Process.run "chmod" #["0700", executable.toString] 5000
     unless mode.ok do throw (IO.userError "could not set cell worker permissions")
+    let worker ← System.Worker.spawn "/usr/bin/env" #["-i", executable.toString]
+    try use worker finally worker.stop
+
+/-- Give a host a scoped positional JSON call into a precompiled, admitted worker.
+    Use `runLocal` when the caller can additionally check a typed codec bundle. -/
+def Verified.withJsonCall (package : Verified)
+    (use : (List Json → IO (Except String Json)) → IO α) (timeoutMillis : Nat := 30000) : IO α := do
+  package.withWorker fun worker => do
+    let next ← IO.mkRef 0
+    use fun args => do
+      let id ← next.modifyGet fun n => (n, n + 1)
+      let line ← IO.ofExcept ((System.Worker.Line.check (GitFn.request id args)).mapError IO.userError)
+      return GitFn.reply id (← worker.call line timeoutMillis)
+
+/-- Run several typed calls on one worker process. Stage the verified bytes in
+the host's private temporary directory. Each run owns and reaps its process. -/
+def Verified.runLocal (package : Verified) (codecs : Codecs sig) (action : Local sig .open_ post α) : IO α := do
+  package.checkCodecs codecs
+  package.withWorker fun worker =>
     Owned.run localAccess.property
-      (do return ⟨← System.Worker.spawn "/usr/bin/env" #["-i", executable.toString],
-          codecs, ← IO.mkRef 0⟩)
-      (fun state => state.worker.stop) action
+      (do return ⟨worker, codecs, ← IO.mkRef 0⟩) (fun _ => pure ()) action
 
 /-- Version of the pinned remote worker envelope. -/
 def wireVersion : Nat := 1
