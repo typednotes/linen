@@ -1,10 +1,10 @@
 /- Linen owns the reusable source layout and JSON-RPC wrapper for standalone cells. -/
-import Lake.Load.Manifest
+import Lean.Data.Json
 import Linen.System.GitFn.Descriptor
 
 namespace System.Cell.Project
 
-open Lean (toJson)
+open Lean (Json)
 
 /-- The selected Lean toolchain and exact Linen revision for a new project. -/
 structure Config where
@@ -70,25 +70,26 @@ def main : IO Unit := do
       stdout.flush
 "#
 
-private def Config.files (cfg : Config) : Array File := Id.run do
+-- This template is the direct output of `lake update linen` for the one-dependency
+-- project below. Editing its pin keeps authoring usable by native consumers that
+-- link Lean and Linen without Lake's shared library.
+private def manifestTemplate : String := include_str "Project/lake-manifest.json"
+
+private def Config.files (cfg : Config) : Except String (Array File) := do
   let rev := cfg.linenRevision.hex
-  let url := "https://github.com/typednotes/linen"
-  let manifest : Lake.Manifest := {
-    name := `cell, lakeDir := Lake.defaultLakeDir, packagesDir? := some Lake.defaultPackagesDir
-    fixedToolchain := false
-    packages := #[{
-      name := `linen
-      inherited := false
-      configFile := Lake.defaultLeanConfigFile
-      manifestFile? := some Lake.defaultManifestFile
-      src := .git url rev (some rev) none }] }
+  let template ← Json.parse manifestTemplate
+  let [package] ← template.getObjValAs? (List Json) "packages"
+    | throw "expected exactly one package in the cell Lake manifest template"
+  let url ← package.getObjValAs? String "url"
+  let package := (package.setObjVal! "rev" (.str rev)).setObjVal! "inputRev" (.str rev)
+  let manifest := template.setObjVal! "packages" (.arr #[package])
   let lakefile := s!"name = \"cell\"\ndefaultTargets = [\"{target}\"]\n" ++
     "leanOptions = { warningAsError = true }\n\n" ++
     s!"[[require]]\nname = \"linen\"\ngit = \"{url}\"\nrev = \"{rev}\"\n\n" ++
     "[[lean_lib]]\nname = \"Cell\"\nroots = [\"Cell.Contract\", \"Cell.Implementation\"]\n\n" ++
     s!"[[lean_exe]]\nname = \"{target}\"\nroot = \"Main\"\n"
   return #[⟨"lakefile.toml", lakefile⟩, ⟨"lean-toolchain", cfg.toolchain ++ "\n"⟩,
-    ⟨"lake-manifest.json", (toJson manifest).pretty ++ "\n"⟩, ⟨"Main.lean", worker⟩,
+    ⟨"lake-manifest.json", manifest.pretty ++ "\n"⟩, ⟨"Main.lean", worker⟩,
     ⟨".gitignore", ".lake/\n"⟩]
 
 /-- Plan a standalone cell scaffold. The host supplies reads scoped to its
@@ -98,7 +99,8 @@ def scaffold [Monad m] (cfg : Config) (read : String → m (Option String)) :
     ExceptT String m (Array File) := do
   if (← read "lakefile.lean").isSome then throw "lakefile.lean already exists"
   let mut edits := #[]
-  for file in cfg.files do
+  let files ← (monadLift cfg.files : ExceptT String m (Array File))
+  for file in files do
     match ← read file.path with
     | none => edits := edits.push file
     | some existing =>

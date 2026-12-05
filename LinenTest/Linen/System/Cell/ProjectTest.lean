@@ -5,7 +5,7 @@ open System.Cell.Project
 
 namespace LinenTest.System.Cell.Project
 
-private def revision := "bcfec9a81d6e738ecb273f89e2102b4712d8e160"
+private def revision := "0123456789abcdef0123456789abcdef01234567"
 
 private def plan (existing : String → Option String) : Except String (Array File) := do
   let cfg ← Config.check "leanprover/lean4:v4.36.0" revision
@@ -17,8 +17,9 @@ private def plan (existing : String → Option String) : Except String (Array Fi
   some #["lakefile.toml", "lean-toolchain", "lake-manifest.json", "Main.lean", ".gitignore"]
 #guard (plan (fun _ => none)).toOption.bind (fun files =>
   (files.find? (·.path == "lake-manifest.json")).bind fun file =>
-    (Lake.Manifest.parse file.content).toOption.bind fun manifest =>
-      manifest.packages[0]?.bind (·.inputRev?)) == some revision
+    (Lean.Json.parse file.content >>= (·.getObjValAs? (Array Lean.Json) "packages")).toOption.bind fun packages =>
+      packages[0]?.bind fun package =>
+        ((·, ·) <$> package.getObjValAs? String "rev" <*> package.getObjValAs? String "inputRev").toOption) == some (revision, revision)
 #guard (plan (fun path => if path == ".gitignore" then some "notes/" else none)).toOption.bind
     (fun files => files.find? (·.path == ".gitignore") |>.map (·.content)) == some "notes/\n.lake/\n"
 #guard (plan (fun path => if path == "Main.lean" then some "existing source" else none)).isOk == false
