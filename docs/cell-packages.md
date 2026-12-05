@@ -5,10 +5,24 @@ contract and compiler attestation. A Lean program compiles against the
 signature and codecs. Its calls use the worker that was compiled when the
 package was built, including after a restart or in a second graph.
 
-Linen provides the package format and the Lean call interface. Integration
-with Lun's compiler, checked DAG placements, and Typednotes storage is
-tracked in [TODO.md](../TODO.md). The tests use a compiler fixture and a
-standalone Lean consumer.
+Linen provides the package format, typed call interface, and a portable runner
+that Lun and other hosts can use. Lun's existing compiler-managed DAGs have a
+separate invocation ABI. `System.Cell.ReactivePlan` runs ordinary positional
+JSON-RPC workers without compiling their source. Persistent catalog storage
+is tracked in [TODO.md](../TODO.md).
+
+## Scaffold a standalone worker
+
+Import `Linen.System.Cell.Project`. Use `System.Cell.Project.Config.check` with a Lean
+toolchain and exact Linen commit, then pass the result and a scoped file
+reader to `System.Cell.Project.scaffold`. The returned edits contain a pinned Lake
+configuration and a stdio worker wrapper. The host checks and writes those
+edits in its selected directory. `System.Cell.Project.Sources.files` supplies the two
+standard paths for the typed contract and implementation. Build the resulting
+project with `lake build cell-worker`.
+
+The scaffold is for cells with an empty effect row. Compiler admission and
+signing use the same workflow as any other cell worker.
 
 ## From source to a typed call
 
@@ -155,11 +169,74 @@ another package at compile time, record those exact inputs in
 for the chosen runtime. Manifests with dependency declarations use format 3
 and are opened through the locked closure.
 
+## Inspect or run an existing cell
+
+`linen cell` consumes an operator-authored selection JSON with a package
+`location` (local directory or HTTPS base), exact `pin`, and independent
+`runtime` profile. The profile includes the target, Lean toolchain, runtime
+ABI, audit version, and codec digest. Always select the pin and keyring using
+trusted configuration.
+
+- `linen cell inspect trust.gpg arm64.json x86_64.json` shows signed manifests
+  including pinned source coordinates, version, dependencies, worker size and
+  hash, and compiler and runtime identities. `verify` checks the payload
+  for each selected target without executing it.
+- `linen cell records trust.gpg increment.json` reads `intent.json`,
+  `contract.json` and `constraints.json`, checking each exact byte digest
+  against the signed manifest. Put the natural-language intent, source
+  snapshot and documentation in the intent record, and the top-level Lean
+  signature in the contract record. Existing packages can still be inspected
+  by manifest if the producer did not attach these records.
+- `run` reads one JSON value per line as the sole positional argument and
+  writes one bare JSON result per line. `args` accepts an array of positional
+  arguments. `rpc` accepts and responds to JSON-RPC `call` messages. Decoding
+  and effect interpretation belong to the admitted worker.
+
+For two signed unary cells with compatible JSON codecs, a pipe can pass each
+result straight into the next worker. To generate the two signed increment
+fixtures and their graph in a new directory, run the offline integration
+command below with `--output output/cell-pipeline`. From that directory the
+two increments produce `42`:
+
+```sh
+printf '40\n' |
+  linen cell run trust.gpg increment.json |
+  linen cell run trust.gpg increment-new.json
+```
+
+Run `linen cell serve trust.gpg increment.json 8080` to expose a worker on
+loopback. `POST /invoke` takes a positional JSON array and returns the raw
+result. `POST /call` accepts the pinned JSON-RPC envelope used by
+`Verified.callHttp`. `GET /health` reports the pinned worker. For example,
+`curl -fsS -H 'Content-Type: application/json' --data '[41]' http://127.0.0.1:8080/invoke`
+returns `42`. A remote deployment can terminate TLS and provide access
+control in front of this loopback service.
+
+## Load precompiled cells into a reactive DAG
+
+Use `ReactivePlan.run` from a host such as Lun, or run
+`linen cell graph trust.gpg plan.json events.json`. A plan contains a serialized
+[`linen.reactive.graph/1`](../Linen/Control/Reactive/Json.lean) graph and a
+`placements` array. Each placement maps a function `label` to a pinned
+`package` selection, or to a `release` in the plan's admitted dependency
+`closure`. The latter supplies an exact lock, lock pin, approved root queries,
+and package locations. Events are ordered records with `subject`, `time`, and
+`value`. Execution returns a trace of node values, errors, and completions.
+
+The host can load another plan for a later invocation. Each run verifies
+its selected workers before evaluating the graph, keeps those worker bytes
+for the whole run, and reaps the processes afterward. It needs no Lake or
+Lean compiler at runtime. Graph wiring uses observable operators such as
+`map`, `combineLatest`, and `zip`. Workers decode their own positional
+arguments. Hosts that have the Lean interface can also use the existing typed
+`Verified.runLocal` and `Verified.callHttp` APIs.
+
 ## Offline integration test
 
 ```sh
-lake build --wfail cell-integration cell-worker-fixture
+lake build --wfail linen cell-integration cell-worker-fixture cell-unary-fixture
 python3 Integration/cell_package.py .lake/build/bin/cell-integration
+python3 Integration/cell_portable.py .lake/build/bin/linen
 ```
 
 The test builds a Lean consumer that imports the cell contract. A separate

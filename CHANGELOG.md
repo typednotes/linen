@@ -7,6 +7,14 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 
 ## [Unreleased]
 
+## [5.1.0] - 2026-12-05
+
+### Added
+
+- Scaffold standalone Lean cells with a pinned Lake project and standard JSON-RPC worker.
+- Inspect signed cell variants, verify native payloads on any target, and read digest-verified authoring records.
+- Run precompiled cells as JSON pipelines or loopback HTTP services, and load pinned cells and dependency closures into observable graphs without compiling them.
+
 ## [5.0.0] - 2026-11-27
 
 ### Added

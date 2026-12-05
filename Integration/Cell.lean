@@ -42,6 +42,33 @@ private def publish (dir worker : System.FilePath) (fingerprint : String) : IO U
   IO.FS.writeFile (dir / "manifest.asc") signature
   IO.println (← manifestPin text).digest.hex
 
+private def publishUnary (dir worker : System.FilePath) (fingerprint version : String) : IO Unit := do
+  let source ← io (GitSource.check "https://github.com/typednotes/linen"
+    (String.ofList (List.replicate 40 'a')) "." "Integration.CellUnary" "main")
+  let intent := (Lean.Json.mkObj [("intent", "Increment a natural number."),
+    ("documentation", "The unary example adds one."),
+    ("source", include_str "CellUnary.lean")]).compress
+  let policy := (Lean.Json.mkObj [("effects", Lean.Json.arr #[])]).compress
+  let contract := (Lean.Json.mkObj [("signature", "Nat → Nat"),
+    ("arguments", Lean.Json.arr #["Nat"]), ("result", "Nat")]).compress
+  let revision : Revision := {
+    source, intentSha256 := ⟨← hash intent⟩, constraintsSha256 := ⟨← hash policy⟩,
+    contractSha256 := ⟨← hash contract⟩ }
+  let profile := { (← runtime) with codecSha256 := ⟨← hash "one positional JSON natural"⟩ }
+  let artifact ← System.Process.readBounded (← IO.FS.Handle.mk worker .read) maxArtifactBytes
+  let inputs := { (← fixtureInputs) with sourceSha256 := ← hash (include_str "CellUnary.lean") }
+  let manifest ← Manifest.make revision inputs profile artifact
+  let release : Release := ⟨← io (ReleaseName.parse "math.increment"), ← io (Version.parse version)⟩
+  let manifest ← io (manifest.withRelease release)
+  IO.FS.createDirAll dir
+  IO.FS.writeBinFile (dir / "worker") artifact
+  IO.FS.writeFile (dir / "intent.json") intent
+  IO.FS.writeFile (dir / "constraints.json") policy
+  IO.FS.writeFile (dir / "contract.json") contract
+  IO.FS.writeFile (dir / "manifest.json") manifest.render
+  IO.FS.writeFile (dir / "manifest.asc") (← manifest.sign fingerprint)
+  IO.println (← manifestPin manifest.render).digest.hex
+
 private def checkCatalog (dir keyring : System.FilePath) (pin : Ref .manifest) (fingerprint : String) :
     IO Unit := do
   let original ← inspectPackage pin keyring (.local dir)
@@ -207,6 +234,7 @@ def main (args : List String) : IO Unit := do
   match args with
   | [] => IO.println "Usage: cell-integration publish|verify|catalog|dependencies|local|https"
   | ["publish", dir, worker, key] => publish ⟨dir⟩ ⟨worker⟩ key
+  | ["publish-unary", dir, worker, key, version] => publishUnary ⟨dir⟩ ⟨worker⟩ key version
   | ["verify", dir, key] =>
     let dir : System.FilePath := ⟨dir⟩
     Manifest.verifyFiles (dir / "manifest.json") (dir / "worker")

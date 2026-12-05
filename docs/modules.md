@@ -712,6 +712,8 @@ shim is retired outright — subsumed by `Std.Time.DateTime.Timestamp.now`.
 
 ### `System.Cell` — precompiled Lean cells
 
+- `System.Cell.Project` — locked Lake project, standard worker source, and task-specific module layout.
+
 - `System.Cell` — versioned compiler attestations and typed local or HTTPS
   calls to previously compiled Lean workers. Authenticated catalogs resolve
   releases and transitive dependencies to exact manifest pins. See [cell packages](cell-packages.md).
@@ -2863,6 +2865,10 @@ the secrets, never their values.
 | `Linen.CDP` | the package aggregator: `CDP.Domains` + `CDP.Runtime` |
 | `Linen.System.Process` | commands with a deadline and an abort flag, the process group killed; `runBytes`, `Result.describe`, `hermeticGit` |
 | `Linen.System.Cell` | Signed native cell packages, input-indexed codecs and precompiled worker calls |
+| `Linen.System.Cell.Project` | Plan a standard standalone Lean cell project and JSON-RPC worker |
+| `Linen.System.Cell.Run` | Pinned worker selection and JSON-RPC invocation |
+| `Linen.System.Cell.Reactive` | Scoped precompiled worker placements in observable DAGs |
+| `Linen.System.Cell.Cli` | Inspect, verify, pipe, serve and run precompiled cell graphs |
 | `Linen.System.Cell.Version` | Semantic release identities, precedence and version requirements |
 | `Linen.System.Worker` | reusable serialized processes, private bounded/newline-free `Line`, deadlines, bounded UTF-8 replies and scoped calls and retirement |
 | `Linen.System.LakeLog` | `lake build` output → `Diagnostic`s (`parse`, `splitLocation`, `render`, `isSummary`) |

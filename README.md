@@ -23,7 +23,7 @@
          modules:  find Linen -name '*.lean' | wc -l
          theorems: grep -rhE '^theorem ' Linen LinenTest --include='*.lean' | wc -l
          guards:   grep -rhE '^#guard'    Linen LinenTest --include='*.lean' | wc -l -->
-  <strong>810 modules</strong> · <strong>512 compile-time theorems</strong> · <strong>11701 <code>#guard*</code> directives</strong>
+  <strong>814 modules</strong> · <strong>512 compile-time theorems</strong> · <strong>11715 <code>#guard*</code> directives</strong>
 </p>
 
 ## Overview
@@ -295,6 +295,8 @@ for the full per-module feature list and module table.
   repository URLs checked before they reach `git` or a hosting API.
 - **`System.Cell`** — signed precompiled Lean cells with semantic releases,
   dependency locks by target, input-indexed results, and typed local or HTTPS calls.
+  `System.Cell.Project` scaffolds standalone workers. `linen cell` inspects
+  signed variants and runs them as JSON pipelines, HTTP services, or observable DAGs.
   See [Precompiled Lean cells](docs/cell-packages.md).
 - **`System.Worker`** — bounded, serialized persistent line-protocol processes,
   typed request framing, deadlines, UTF-8 validation and synchronized retirement.

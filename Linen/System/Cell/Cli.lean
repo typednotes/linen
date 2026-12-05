@@ -1,0 +1,155 @@
+/- Linen's operator CLI for inspecting and running precompiled cells. -/
+import Linen.System.Cell.Reactive
+import Std.Http
+
+namespace System.Cell.Cli
+
+open Lean (Json FromJson toJson fromJson?)
+open System (FilePath)
+
+private def get {α} (result : Except String α) : IO α := IO.ofExcept (result.mapError IO.userError)
+
+private def readConfig [FromJson α] (path : String) : IO α := do
+  let bytes ← System.Process.readBounded (← IO.FS.Handle.mk ⟨path⟩ .read) (4 * 1024 * 1024)
+  let some text := String.fromUTF8? bytes | throw (IO.userError "expected a UTF-8 configuration file")
+  get (Json.parse text >>= fromJson?)
+
+-- stdin is a sequence of bounded JSON lines. Preserve both the integer and decimal wire formats.
+private def readLine (input : IO.FS.Stream) : IO (Option String) := do
+  let mut bytes := ByteArray.empty
+  repeat
+    let byte ← input.read 1
+    if byte.isEmpty then
+      if bytes.isEmpty then return none else break
+    if byte[0]! == 10 then break
+    unless bytes.size < 1024 * 1024 do throw (IO.userError "input line exceeds 1 MiB")
+    bytes := bytes.push byte[0]!
+  let some line := String.fromUTF8? bytes | throw (IO.userError "input is not UTF-8")
+  return some line
+
+private inductive StreamMode where
+  | value | args | rpc
+
+private def stream (mode : StreamMode) (call : JsonCall) : IO Unit := do
+  let input ← IO.getStdin
+  let out ← IO.getStdout
+  repeat
+    let some line ← readLine input | break
+    if line.trimAscii.isEmpty then continue
+    let result ← match mode with
+      | .rpc => match Json.parse line with
+        | .ok value => answer call value
+        | .error msg => pure (toJson (Lean.JsonRpc.Message.responseError .null .parseError msg none))
+      | .value => get (← call [← get (Json.parse line)])
+      | .args =>
+        let values ← get (Json.parse line >>= (·.getArr?))
+        get (← call values.toList)
+    out.putStrLn result.compress
+    out.flush
+
+open Std Async Http Server in
+private structure CellHttp where
+  call : JsonCall
+  pin : Ref .manifest
+
+open Std Async Http Server in
+private def jsonResponse (status : Status) (json : Json) : Async (Response Body.Full) :=
+  (Response.new |>.status status).json json.compress
+
+open Std Async Http Server in
+private instance : Handler CellHttp where
+  ResponseBody := Body.Full
+  onRequest self req := do
+    match req.line.method, toString req.line.uri with
+    | .get, "/health" => return ← jsonResponse .ok (Json.mkObj [("pin", toJson self.pin)])
+    | .post, path =>
+      unless path == "/call" || path == "/invoke" do return ← Response.notFound.text "not found"
+      let parsed ← try
+        pure (Json.parse (← req.body.readAll (maximumSize := some (1024 * 1024))))
+        catch _ => pure (.error "request body exceeds 1 MiB or is unreadable")
+      match parsed with
+      | .error msg => return ← jsonResponse .badRequest (Json.mkObj [("error", toJson msg)])
+      | .ok input =>
+        if path == "/call" then
+          return ← jsonResponse .ok (← answer (fun args => dispatch self.pin args self.call) input)
+        match input.getArr? with
+        | .error _ => return ← jsonResponse .badRequest (Json.mkObj [("error", "expected positional argument array")])
+        | .ok args =>
+          let result ← try self.call args.toList catch error => pure (.error (toString error))
+          match result with
+          | .ok value => return ← jsonResponse .ok value
+          | .error msg => return ← jsonResponse .badRequest (Json.mkObj [("error", toJson msg)])
+    | _, _ => return ← Response.notFound.text "not found"
+
+open Std Async Http Server in
+private def serve (p : Verified) (port : UInt16) : IO Unit :=
+  p.withJsonCall fun call => Std.Async.Async.block do
+    let addr : Std.Net.SocketAddress := .v4 ⟨.ofParts 127 0 0 1, port⟩
+    let server ← Std.Http.Server.serve addr (CellHttp.mk call p.pin)
+    let actual := match server.localAddr with
+      | some (.v4 address) => address.port.toNat
+      | _ => 0
+    IO.eprintln s!"linen cell listening on 127.0.0.1:{actual}"
+    server.waitShutdown
+
+private def usage : String :=
+  "Usage: linen cell COMMAND\n\n" ++
+  "  inspect KEYRING SELECTION.json [...]   Print authenticated manifests for any target\n" ++
+  "  verify KEYRING SELECTION.json [...]    Verify the compiled payload for each selected target\n" ++
+  "  records KEYRING SELECTION.json         Read authenticated intent, constraints and contract\n" ++
+  "  run KEYRING SELECTION.json             Pipe one JSON value per line into a unary cell\n" ++
+  "  args KEYRING SELECTION.json            Pipe a positional JSON array per line\n" ++
+  "  rpc KEYRING SELECTION.json             Exchange newline-delimited JSON-RPC call messages\n" ++
+  "  serve KEYRING SELECTION.json [PORT]    Serve /invoke and pinned /call on loopback (default 8080)\n" ++
+  "  graph KEYRING PLAN.json EVENTS.json    Run a reactive graph of precompiled cells\n\n" ++
+  "Selections supply location, exact pin and runtime. See docs/cell-packages.md.\n" ++
+  "Example: printf '4\\n' | linen cell run trust.gpg increment.json\n"
+
+private def operator (keyring : String) (selection : String) : IO Verified := do
+  let p : PackageRef ← readConfig selection
+  p.openLocal ⟨keyring⟩
+
+private def inspect (keyring : String) (selection : String) : IO Attested := do
+  let p : PackageRef ← readConfig selection
+  inspectPackage p.pin ⟨keyring⟩ (← get p.packageLocation)
+
+/-- The standalone cell subcommands keep stdout exclusively for response data. -/
+def main (args : List String) : IO UInt32 := do
+  try
+    match args with
+    | [] | ["-h"] | ["--help"] => IO.print usage
+    | "inspect" :: keyring :: first :: rest =>
+      let variants ← (first :: rest).mapM fun selection => do
+        let p ← inspect keyring selection
+        return Json.mkObj [("pin", toJson p.pin), ("manifest", toJson p.manifest)]
+      IO.println (toJson variants).compress
+    | "verify" :: keyring :: first :: rest =>
+      let verified ← (first :: rest).mapM fun selection => do
+        let p ← inspect keyring selection
+        let bytes ← p.readWorker
+        return Json.mkObj [("pin", toJson p.pin), ("target", toJson p.manifest.runtime.target),
+          ("bytes", toJson bytes.size)]
+      IO.println (toJson verified).compress
+    | ["records", keyring, selection] =>
+      IO.println (← (← inspect keyring selection).readRecords).compress
+    | ["serve", keyring, selection] => serve (← operator keyring selection) 8080
+    | [mode, keyring, selection] =>
+      let mode ← get (match mode with
+        | "run" => .ok StreamMode.value | "args" => .ok .args | "rpc" => .ok .rpc
+        | _ => .error "expected run, args or rpc")
+      (← operator keyring selection).withJsonCall (stream mode)
+    | ["serve", keyring, selection, text] =>
+      let port ← get (match text.toNat? with
+        | some n => if n ≤ 65535 then .ok n.toUInt16 else .error "invalid port"
+        | none => .error "invalid port")
+      serve (← operator keyring selection) port
+    | ["graph", keyring, plan, events] =>
+      let plan : ReactivePlan ← readConfig plan
+      IO.println (← plan.run (← readConfig events) ⟨keyring⟩).compress
+    | _ => IO.eprint usage; return 2
+    return 0
+  catch error =>
+    IO.eprintln s!"linen cell: {error}"
+    return 1
+
+end System.Cell.Cli
