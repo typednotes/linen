@@ -108,3 +108,11 @@
   instances for ordinary results, while `withArguments` accepts an
   input-indexed result decoder. The boundary rejects the wrong arity
   before decoding any typed argument.
+- **S16. Archive transport.** A `.cell` contains the three fixed signed variant
+  members and either all or none of the authoring records. The ZIP reader
+  checks for unique flat names and bounds each selected member. It reads
+  entries individually and never extracts archive paths to disk. Packing and
+  unpacking verify the selected pin, compiler signature, worker digest and
+  available records before publishing staged output. Inspection and execution
+  use the same admission checks as a directory. Executing a worker uses only
+  bytes already verified against the signed manifest.

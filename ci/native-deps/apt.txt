@@ -24,6 +24,9 @@ curl
 unzip
 ca-certificates
 
+# The Linen CLI writes indexed .cell packages with the standard ZIP tool.
+zip
+
 # Lake fetches linen and its dependencies with git.
 git
 

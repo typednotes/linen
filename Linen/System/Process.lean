@@ -167,9 +167,9 @@ def runBytes (cmd : String) (args : Array String) (timeoutMs : Nat)
   runBinary cmd args timeoutMs cwd env abort none
 
 /-- Run a binary-output command and reject stdout larger than `limit` bytes. -/
-def runBytesBounded (cmd : String) (args : Array String) (timeoutMs limit : Nat) :
-    IO ByteArray :=
-  runBinary cmd args timeoutMs none #[] none (some limit)
+def runBytesBounded (cmd : String) (args : Array String) (timeoutMs limit : Nat)
+    (env : Array (String × Option String) := #[]) : IO ByteArray :=
+  runBinary cmd args timeoutMs none env none (some limit)
 
 -- ── Environments ────────────────────────────────────────────────────────────
 

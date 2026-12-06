@@ -71,6 +71,38 @@ For a refined input, use `ArgumentCodec.refine` with a validator that provides
 its proof. `Codecs.withArguments` combines that adapter with a custom
 input-dependent decoder that checks the output guarantee.
 
+## Exchange a signed package as a `.cell` file
+
+A `.cell` file is a ZIP archive for one signed runtime
+variant. It carries `manifest.json`, `manifest.asc`, and `worker`, plus
+`intent.json`, `constraints.json`, and `contract.json` when the signed
+package provides authoring records. Publish a separate `.cell` for each
+architecture. The signed manifest's release, dependencies, and pin are
+identical in the directory and archive representations.
+
+Use a trusted compiler keyring and a [selection](#inspect-or-run-an-existing-cell)
+that points to the signed package directory. The packer verifies the pin,
+signature, worker digest and available records before creating the archive.
+
+```sh
+linen cell pack trust.gpg increment.json increment.cell
+unzip -l increment.cell
+```
+
+In a copy of `increment.json`, set `location` to `increment.cell` and keep
+the pin and runtime. Use that selection for `inspect`, `verify`, `records`,
+`run`, `rpc`, `serve`, or a reactive graph placement. Use `unpack` to
+materialize a verified directory for other consumers. Create outputs in an
+existing parent using a new name. Linen uses `zip` and `unzip` and accepts
+bounded members with fixed names. The ZIP index lets the tools read individual
+members without inflating the worker for metadata inspection. Inspect a file
+without unpacking the rest with `unzip -p increment.cell manifest.json`.
+
+```sh
+linen cell verify trust.gpg increment-archive.json
+linen cell unpack trust.gpg increment-archive.json increment-unpacked
+```
+
 ## From source to a typed call
 
 1. Lode writes the Lean contract and implementation. Use `Contract.Run` for
@@ -218,7 +250,7 @@ and are opened through the locked closure.
 ## Inspect or run an existing cell
 
 `linen cell` consumes an operator-authored selection JSON with a package
-`location` (local directory or HTTPS base), exact `pin`, and independent
+`location` (local directory, local `.cell` archive, or HTTPS base), exact `pin`, and independent
 `runtime` profile. The profile includes the target, Lean toolchain, runtime
 ABI, audit version, and codec digest. Always select the pin and keyring using
 trusted configuration.

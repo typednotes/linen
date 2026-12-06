@@ -7,6 +7,7 @@ import Linen.System.Git.Remote
 import Linen.System.GitFn.Worker
 import Linen.System.Worker
 import Linen.System.Cell.Version
+import Linen.System.Cell.Archive
 
 namespace System.Cell
 
@@ -292,7 +293,8 @@ def HttpsBase.check (url : String) : Except String HttpsBase := do
   unless validDns && path.all Git.Repository.isSegment do throw "invalid cell URL path or host"
   return ⟨root⟩
 
-/-- Where a package's fixed manifest, signature, and worker names are resolved. -/
+/-- Where a package's fixed manifest, signature, and worker names are resolved.
+    A local location may be a directory or a `.cell` archive. -/
 inductive Location where
   | local (directory : FilePath)
   | https (base : HttpsBase)
@@ -367,16 +369,33 @@ structure Attested where
   pin : Ref .manifest
   /-- Package location that supplied the manifest and signature. -/
   location : Location
+  private archive : Option Archive.Source
 
-private def attest (pin : Ref .manifest) (keyring : FilePath) (location : Location)
-    (expectedRuntime : Option Runtime) : IO Attested := do
-  let text ← requireUtf8 (← location.read "manifest.json" 65536)
+private def readMember (location : Location) (archive : Option Archive.Source)
+    (file : String) (limit : Nat) : IO ByteArray :=
+  match archive with
+  | some contents => contents.read file limit
+  | none => location.read file limit
+
+private def attestMembers (pin : Ref .manifest) (keyring : FilePath) (location : Location)
+    (expectedRuntime : Option Runtime) (archive : Option Archive.Source) : IO Attested := do
+  let text ← requireUtf8 (← readMember location archive "manifest.json" 65536)
   unless (← manifestPin text) == pin do throw (IO.userError "cell manifest differs from the selected pin")
   let manifest ← parseManifest text
   if let some runtime := expectedRuntime then
     unless manifest.runtime == runtime do throw (IO.userError "incompatible cell runtime or codecs")
-  verifySignature text (← location.read "manifest.asc" 65536) keyring
-  return ⟨manifest, pin, location⟩
+  verifySignature text (← readMember location archive "manifest.asc" 65536) keyring
+  return ⟨manifest, pin, location, archive⟩
+
+private def attest (pin : Ref .manifest) (keyring : FilePath) (location : Location)
+    (expectedRuntime : Option Runtime) : IO Attested := do
+  let archive ← match location with
+    | .local path =>
+      if path.extension == some "cell" && (← path.metadata).type != .dir then
+        (fun index => some (.indexed index)) <$> Archive.openIndex path maxArtifactBytes
+      else pure none
+    | .https _ => pure none
+  attestMembers pin keyring location expectedRuntime archive
 
 /-- Inspect an exact signed manifest using a project-authorized keyring.
 Use `openPackage` on the selected variant to verify its worker before execution. -/
@@ -388,7 +407,7 @@ def inspectPackage (pin : Ref .manifest) (keyring : FilePath) (location : Locati
     Older packages without these attachments remain inspectable by manifest. -/
 def Attested.readRecords (package : Attested) : IO Json := do
   let read (file : String) (digest : Digest) : IO Json := do
-    let bytes ← package.location.read file (4 * 1024 * 1024)
+    let bytes ← readMember package.location package.archive file (4 * 1024 * 1024)
     unless (← Digest.ofBytes bytes) == digest do
       throw (IO.userError s!"cell record {file} does not match the manifest")
     IO.ofExcept ((Json.parse (← requireUtf8 bytes)).mapError IO.userError)
@@ -595,9 +614,34 @@ def Manifest.makeFromFile (revision : Revision) (inputs : BuildInputs) (runtime 
 /-- Read a checked payload for inspection, regardless of its target. This does not
     grant a handle for execution or admit any dependency closure. -/
 def Attested.readWorker (signed : Attested) : IO ByteArray := do
-  let bytes ← signed.location.read "worker" signed.manifest.artifactBytes
+  let bytes ← readMember signed.location signed.archive "worker" signed.manifest.artifactBytes
   checkArtifact signed.manifest bytes
   return bytes
+
+private def verifyArchive (source : FilePath) (pin : Ref .manifest) (keyring : FilePath)
+    (contents : Archive.Contents) : IO Unit := do
+  let signed ← attestMembers pin keyring (.local source) none (some (.captured contents))
+  discard signed.readWorker
+  if contents.hasRecords then discard signed.readRecords
+
+/-- Package a signed directory as a `.cell` file. Check the manifest pin,
+    signature, worker digest and any authoring records before publication. -/
+def packArchive (pin : Ref .manifest) (keyring directory destination : FilePath) : IO Unit := do
+  unless destination.extension == some "cell" do throw (IO.userError "Cell output must end in .cell")
+  let contents ← Archive.capture directory maxArtifactBytes
+  verifyArchive directory pin keyring contents
+  Archive.publish destination fun stage => contents.writeArchive stage maxArtifactBytes
+
+/-- Verify a `.cell` archive and materialize its fixed members in a new
+    directory. The caller supplies the same trust inputs as for inspection. -/
+def unpackArchive (pin : Ref .manifest) (keyring source destination : FilePath) : IO Unit := do
+  let contents ← (← Archive.openIndex source maxArtifactBytes).snapshot
+  verifyArchive source pin keyring contents
+  Archive.publish destination fun stage => do
+    let directory := stage / "package"
+    IO.FS.createDir directory
+    contents.writeFiles directory
+    return directory
 
 private def loadWorker (signed : Attested) : IO Verified := do
   return ⟨signed.manifest, signed.pin, ← signed.readWorker⟩

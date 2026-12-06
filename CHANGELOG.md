@@ -11,6 +11,8 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 
 ### Added
 
+- Pack and unpack signed runtime variants as portable `.cell` archives.
+  Inspect and run archives directly with the existing Cell commands and graph plans.
 - Define semantic cell contracts with proof-bearing inputs and input-indexed
   results. The standard signature and codec interfaces admit these refinements.
 - Adapt ordinary Lean values to fixed-arity JSON arguments using the standard
