@@ -294,7 +294,8 @@ for the full per-module feature list and module table.
   output as diagnostics; **`System.Git.Remote`** — branch names and
   repository URLs checked before they reach `git` or a hosting API.
 - **`System.Cell`** — signed precompiled Lean cells with semantic releases,
-  dependency locks by target, input-indexed results, and typed local or HTTPS calls.
+  dependency locks by target, dependent input and result contracts, and typed local or HTTPS calls.
+  Standard codecs map Lean values to positional JSON at the worker boundary.
   `System.Cell.Project` scaffolds standalone workers. `linen cell` inspects
   signed variants and runs them as JSON pipelines, HTTP services, or observable DAGs.
   See [Precompiled Lean cells](docs/cell-packages.md).

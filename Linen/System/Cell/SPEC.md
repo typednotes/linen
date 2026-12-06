@@ -90,3 +90,21 @@
   worker processes and retains its exact selections. The next run can load a
   new plan without compiling. Observable edges carry JSON values with worker
   codec validation. The runner preserves exact numeric event and result values.
+- **S14. Semantic contract.** `Contract` extends a call shape with an arbitrary
+  Lean precondition on the input and a postcondition on each successful result
+  at that input. `Contract.signature` requires a precondition witness in every
+  input and a postcondition witness in every result. It preserves the shape's
+  input-indexed result type and declared effect row. `Contract.Run` is the
+  implementation type of that signature. The input decoder must construct the
+  precondition witness before the interpreter is invoked. The typed result
+  decoder must reconstruct the postcondition witness at the original input.
+  The predicates need no global decidability assumption. The codec author
+  provides a check or proof from a certificate that the decoder can verify.
+  Existing signatures and manifest and transport formats continue to work.
+- **S15. Standard wire codecs.** `ArgumentCodec` maps Lean values to a fixed
+  number of positional JSON arguments. `none`, `one`, and `pair` describe
+  empty, singleton, and concatenated layouts. `refine` validates a decoded
+  input before constructing a subtype witness. `Codecs.ofJson` uses Lean
+  instances for ordinary results, while `withArguments` accepts an
+  input-indexed result decoder. The boundary rejects the wrong arity
+  before decoding any typed argument.

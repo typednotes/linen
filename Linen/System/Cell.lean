@@ -671,6 +671,37 @@ structure Signature where
 def Signature.Run (s : Signature) : Type 1 :=
   (input : s.Input) → Control.Monad.Effect.Eff s.effects (s.Output input)
 
+/-- A semantic contract for a cell. The call shape determines the payload
+    types and permitted effects. A precondition selects valid inputs, and a
+    postcondition relates each successful result to its particular input. -/
+structure Contract where
+  /-- Input and indexed result types before applying the semantic predicates. -/
+  shape : Signature
+  /-- The proposition a caller must establish before executing the cell. -/
+  Requires : shape.Input → Prop := fun _ => True
+  /-- The proposition every returned value must satisfy at this input. -/
+  Ensures : (input : shape.Input) → shape.Output input → Prop := fun _ _ => True
+
+/-- An input carrying evidence that the cell may be called with it. -/
+abbrev Contract.Input (contract : Contract) : Type :=
+  { input : contract.shape.Input // contract.Requires input }
+
+/-- A result at the admitted input, carrying its postcondition proof. -/
+abbrev Contract.Output (contract : Contract) (input : contract.Input) : Type :=
+  { result : contract.shape.Output input.val // contract.Ensures input.val result }
+
+/-- Interpret the contract as a callable signature with the same effect row.
+    Standard typed codecs can reconstruct the witnesses during decoding. -/
+abbrev Contract.signature (contract : Contract) : Signature where
+  Input := contract.Input
+  Output := contract.Output
+  effects := contract.shape.effects
+
+/-- Implementations consume an admitted input and prove the guarantee for
+    every result they return through the declared effects. -/
+abbrev Contract.Run (contract : Contract) : Type 1 :=
+  contract.signature.Run
+
 /-- The caller and compiler agree on a versioned wire adapter. The result
 decoder checks a result against the same input sent to the worker. -/
 structure Codecs (sig : Signature) where
@@ -686,6 +717,70 @@ structure Codecs (sig : Signature) where
   encodeOutput : (input : sig.Input) → sig.Output input → Json
   /-- Decode a result while reconstructing any input-dependent witness. -/
   decodeOutput : (input : sig.Input) → Json → Except String (sig.Output input)
+
+/-- A positional argument adapter with a fixed, type-checked JSON arity. -/
+structure ArgumentCodec (α : Type) where
+  /-- Number of JSON arguments representing one typed input. -/
+  arity : Nat
+  /-- Encode the input into exactly `arity` values. -/
+  encode : α → Vector Json arity
+  /-- Decode a vector of the declared arity. -/
+  decode : Vector Json arity → Except String α
+
+/-- Represent `Unit` as a call with no arguments. -/
+def ArgumentCodec.none : ArgumentCodec Unit where
+  arity := 0
+  encode _ := #v[]
+  decode _ := .ok ()
+
+/-- Represent a standard Lean value as one positional argument. Lists,
+    arrays, and structures remain single values at this boundary. -/
+def ArgumentCodec.one (α : Type) [ToJson α] [FromJson α] : ArgumentCodec α where
+  arity := 1
+  encode value := #v[toJson value]
+  decode values := fromJson? values[0]
+
+/-- Concatenate two argument layouts in order. Nesting supports larger tuples. -/
+def ArgumentCodec.pair (left : ArgumentCodec α) (right : ArgumentCodec β) : ArgumentCodec (α × β) where
+  arity := left.arity + right.arity
+  encode input := (left.encode input.1).append (right.encode input.2)
+  decode values := do
+    let first ← left.decode ((values.take left.arity).cast (Nat.min_eq_left (Nat.le_add_right _ _)))
+    let second ← right.decode ((values.drop left.arity).cast (by simp))
+    return (first, second)
+
+/-- Reuse an argument layout for a refined input. The supplied validator
+    establishes the input predicate after decoding the underlying value. -/
+def ArgumentCodec.refine (codec : ArgumentCodec α) (validate : (value : α) → Except String (PLift (p value))) :
+    ArgumentCodec (Subtype p) where
+  arity := codec.arity
+  encode input := codec.encode input.val
+  decode args := do
+    let value ← codec.decode args
+    let proof ← validate value
+    return ⟨value, proof.down⟩
+
+/-- Use a fixed-width positional adapter and an input-indexed result codec.
+    The result decoder can reconstruct proofs using the original input. -/
+def Codecs.withArguments (contract : Ref .contract) (id : Ref .codec) (arguments : ArgumentCodec sig.Input)
+    (encodeOutput : (input : sig.Input) → sig.Output input → Json)
+    (decodeOutput : (input : sig.Input) → Json → Except String (sig.Output input)) : Codecs sig where
+  contract
+  id
+  encodeInput input := (arguments.encode input).toArray.toList
+  decodeInput values := do
+    let items := values.toArray
+    if same : items.size = arguments.arity then arguments.decode ⟨items, same⟩
+    else throw s!"expected {arguments.arity} positional arguments"
+  encodeOutput
+  decodeOutput
+
+/-- Use Lean's standard JSON instances for the result of a nondependent
+    signature. The supplied positional adapter controls the input layout. -/
+def Codecs.ofJson {α β : Type} [ToJson β] [FromJson β] {effects : List (Type → Type)}
+    (contract : Ref .contract) (id : Ref .codec) (arguments : ArgumentCodec α) :
+    Codecs ⟨α, fun _ => β, effects⟩ :=
+  Codecs.withArguments contract id arguments (fun _ => toJson) (fun _ => fromJson?)
 
 /-- Turn an already elaborated implementation into a wire handler. An
 executor supplies the effect interpreter separately for each invocation. -/

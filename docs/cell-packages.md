@@ -24,11 +24,57 @@ project with `lake build cell-worker`.
 The scaffold is for cells with an empty effect row. Compiler admission and
 signing use the same workflow as any other cell worker.
 
+## Specify a dependent contract
+
+`System.Cell.Contract` combines the Lean call shape with semantic predicates.
+`shape.Input` describes the candidate inputs, `shape.Output input` gives the
+result type for that input, and `shape.effects` sets the effect row. `Requires`
+selects the admissible inputs. `Ensures input result` specifies what every
+successful result must establish. Use records, sums, and type families for the
+shape. A state transition can take the previous state in its input, return the
+next state, and relate both states with `Ensures`.
+
+```lean
+import Linen.System.Cell
+
+open System.Cell
+
+abbrev lookupSpec : Contract where
+  shape := ⟨Array Nat × Nat, fun input => Fin input.1.size × Nat, []⟩
+  Requires input := input.2 < input.1.size
+  Ensures input result := result.1.val = input.2 ∧ result.2 = input.1[result.1]
+
+def lookup : lookupSpec.Run := fun input =>
+  let position : Fin input.val.1.size := ⟨input.val.2, input.property⟩
+  pure ⟨(position, input.val.1[position]), ⟨rfl, rfl⟩⟩
+```
+
+`Contract.signature` gives the worker and Lean caller the same proof-bearing
+boundary. Build `Codecs spec.signature` with the public contract and adapter
+identities. The input decoder establishes `Requires` before execution. The
+caller-side result decoder uses the original input to reconstruct the indexed
+result and establish `Ensures`. Checks or verifiable certificates can supply
+these proofs from wire values. The proof terms remain in Lean, and the codecs
+choose the wire representation. The host still supplies the effect interpreter
+and invocation authority. See the [executable lookup and rejection cases](../LinenTest/Linen/System/CellTest.lean).
+
+## Map standard Lean types at the wire boundary
+
+The signature and implementation use Lean domain types. `ArgumentCodec.none`
+represents `Unit` as zero positional arguments. `ArgumentCodec.one Int` uses
+Lean's standard JSON instances for one argument, and `pair` joins ordered
+layouts. An array passed to `one` occupies a single argument position.
+
+For an ordinary `Int × Int` to `Int` signature, build the adapter with
+`Codecs.ofJson contract codecId ((ArgumentCodec.one Int).pair (.one Int))`.
+For a refined input, use `ArgumentCodec.refine` with a validator that provides
+its proof. `Codecs.withArguments` combines that adapter with a custom
+input-dependent decoder that checks the output guarantee.
+
 ## From source to a typed call
 
-1. Lode writes the Lean signature and implementation. The signature carries
-   the ordered arguments, a result type indexed by the input, and an
-   `Eff` row. Use `Signature.Run` to check the implementation against it and
+1. Lode writes the Lean contract and implementation. Use `Contract.Run` for
+   a semantic contract or `Signature.Run` for a bare signature. Use
    `Codecs.handler` to build the wire adapter. Keep the contract and codec
    definitions in the pinned Lean source.
 2. The compiler checks the project against the separately approved platform

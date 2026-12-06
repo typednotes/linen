@@ -114,14 +114,17 @@ def scaffold [Monad m] (cfg : Config) (read : String → m (Option String)) :
 
 /-- The authoring interfaces required by the standard effect-free worker. -/
 def authoringGuide : String :=
-  "In Cell/Contract.lean import Linen.System.Cell directly. " ++
-  "Define abbrev Cell.signature : System.Cell.Signature with fields Input (type), " ++
-  "Output (input-indexed type), and effects := []. " ++
-  "Define Cell.codecs : IO (System.Cell.Codecs Cell.signature) with fields contract and id " ++
-  "(typed refs wrapping the digests returned by Digest.ofBytes in IO), " ++
-  "encodeInput (input to List Lean.Json), decodeInput (List Lean.Json to Except String input), " ++
-  "encodeOutput (input and result to Lean.Json), and decodeOutput (input and Lean.Json to Except String result). " ++
-  "In Cell/Implementation.lean, import Cell.Contract and define Cell.run : Cell.signature.Run " ++
-  "as a function from the typed input to Eff [] of the result."
+  "In Cell/Contract.lean import Linen.System.Cell and open System.Cell. " ++
+  "Define Cell.spec : Contract. Its shape : Signature declares Input, input-indexed Output, and effects := []. " ++
+  "Use Requires to express admissible inputs and Ensures to relate each result to its input. Both default to True. " ++
+  "Use Lean domain types in the shape and predicates. Keep JSON conversion in the codec layer. " ++
+  "Define abbrev Cell.signature := Cell.spec.signature. Its inputs and results carry proofs, with .val for the underlying value. " ++
+  "Define Cell.codecs : IO (Codecs Cell.signature) with fields contract and id " ++
+  "(typed refs ⟨digest⟩ wrapping the digests returned by Digest.ofBytes in IO), " ++
+  "encodeInput, decodeInput, encodeOutput, and decodeOutput. Decoders construct the required witnesses. " ++
+  "ArgumentCodec.none, one, and pair map ordinary Lean inputs to positional arguments. Use ArgumentCodec.refine to check a precondition. " ++
+  "Use Codecs.ofJson for ordinary results and Codecs.withArguments for an indexed result decoder. " ++
+  "In Cell/Implementation.lean, import Cell.Contract and define Cell.run : Cell.spec.Run. " ++
+  "It takes an admitted input and returns a result with its proof in Eff []."
 
 end System.Cell.Project

@@ -111,6 +111,84 @@ private def quoteCodecs (contract : Ref .contract) (id : Ref .codec) : Codecs qu
   unless (output >>= codecs.decodeOutput #[2]).isOk == false do
     throw (IO.userError "dependent cell accepted an output for another input")
 
+-- S14: the input carries bounds evidence and the output carries both an
+-- input-indexed position and a proof that its value belongs to that position.
+private abbrev lookupSpec : Contract where
+  shape := ⟨Array Nat × Nat, fun input => Fin input.1.size × Nat, []⟩
+  Requires input := input.2 < input.1.size
+  Ensures input result := result.1.val = input.2 ∧ result.2 = input.1[result.1]
+
+private def lookup : lookupSpec.Run := fun input =>
+  let position : Fin input.val.1.size := ⟨input.val.2, input.property⟩
+  pure ⟨(position, input.val.1[position]), ⟨rfl, rfl⟩⟩
+
+private def lookupArguments : ArgumentCodec lookupSpec.Input :=
+  ((ArgumentCodec.one (Array Nat)).pair (.one Nat)).refine fun (values, position) => do
+    if valid : position < values.size then return ⟨valid⟩
+    else throw "lookup position is out of bounds"
+
+private def lookupCodecs (contract : Ref .contract) (id : Ref .codec) : Codecs lookupSpec.signature :=
+  Codecs.withArguments contract id lookupArguments
+    (fun _ result => .arr #[toJson result.val.1.val, toJson result.val.2])
+    fun input value =>
+      match value with
+      | .arr #[position, value] => do
+        let position ← fromJson? (α := Nat) position
+        let value ← fromJson? (α := Nat) value
+        if bounded : position < input.val.1.size then
+          let index : Fin input.val.1.size := ⟨position, bounded⟩
+          if satisfies : position = input.val.2 ∧ value = input.val.1[index] then
+            return ⟨(index, value), satisfies⟩
+          else throw "lookup result violates the contract"
+        else throw "lookup result position is out of bounds"
+      | _ => throw "expected a position and a value"
+
+example (effect : Type → Type) :
+    ({ shape := ⟨Unit, fun _ => Unit, [effect]⟩ } : Contract).signature.effects = [effect] := rfl
+
+#eval show IO Unit from do
+  let hash ← IO.ofExcept ((Digest.check a).mapError IO.userError)
+  let codecs := lookupCodecs ⟨hash⟩ ⟨hash⟩
+  let calls ← IO.mkRef 0
+  let execute := codecs.handler lookup fun computation => do
+    calls.modify (· + 1)
+    pure (.ok computation.run)
+  let values := toJson (#[3, 7] : Array Nat)
+  unless !(← execute [values, toJson (2 : Nat)]).isOk && (← calls.get) == 0 do
+    throw (IO.userError "an invalid input reached the interpreter")
+  let args := [values, toJson (1 : Nat)]
+  let input ← IO.ofExcept ((codecs.decodeInput args).mapError IO.userError)
+  let output ← execute (codecs.encodeInput input)
+  unless ((output >>= codecs.decodeOutput input).toOption.map (·.val.2)) == some 7 && (← calls.get) == 1 do
+    throw (IO.userError "verified lookup returned the wrong value")
+  for invalid in [#[1, 3], #[0, 3], #[2, 7]] do
+    if (codecs.decodeOutput input (toJson (invalid : Array Nat))).isOk then
+      throw (IO.userError "a decoded result violated the contract")
+
+-- S15: standard Lean values stay in the signature. A heterogeneous tuple
+-- maps to ordered call arguments, with the array occupying one position.
+private abbrev standardShape : Signature where
+  Input := Int × (String × Array Nat)
+  Output := fun _ => Bool
+  effects := []
+
+#eval show IO Unit from do
+  let hash ← IO.ofExcept ((Digest.check a).mapError IO.userError)
+  let codecs : Codecs standardShape := Codecs.ofJson ⟨hash⟩ ⟨hash⟩
+    ((ArgumentCodec.one Int).pair ((ArgumentCodec.one String).pair (.one (Array Nat))))
+  let input : standardShape.Input := (-3, "tag", #[1, 2])
+  let encoded := codecs.encodeInput input
+  unless encoded == [toJson (-3 : Int), toJson "tag", toJson (#[1, 2] : Array Nat)] &&
+      (codecs.decodeInput encoded).toOption == some input do
+    throw (IO.userError "standard positional arguments did not round-trip")
+  if (codecs.decodeInput (encoded ++ [.null])).isOk ||
+      (codecs.decodeInput (encoded.take 2)).isOk ||
+      (codecs.decodeInput [toJson "not an integer", toJson "tag", toJson (#[1] : Array Nat)]).isOk then
+    throw (IO.userError "the standard argument adapter accepted invalid arguments")
+  unless (codecs.decodeOutput input (codecs.encodeOutput input true)).toOption == some true do
+    throw (IO.userError "standard result codec did not round-trip")
+  unless ArgumentCodec.none.arity == 0 do throw (IO.userError "Unit requires no arguments")
+
 -- S4: a mismatched remote pin never reaches execution.
 #eval show IO Unit from do
   let first ← IO.ofExcept ((Digest.check a).mapError IO.userError)

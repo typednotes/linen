@@ -714,8 +714,8 @@ shim is retired outright — subsumed by `Std.Time.DateTime.Timestamp.now`.
 
 - `System.Cell.Project` — locked Lake project, standard worker source, and task-specific module layout.
 
-- `System.Cell` — versioned compiler attestations and typed local or HTTPS
-  calls to previously compiled Lean workers. Authenticated catalogs resolve
+- `System.Cell` — dependent semantic contracts, versioned compiler attestations
+  and typed local or HTTPS calls to previously compiled Lean workers. Authenticated catalogs resolve
   releases and transitive dependencies to exact manifest pins. See [cell packages](cell-packages.md).
 - `System.Cell.Version` — SemVer 2.0.0 versions, project-scoped release names,
   and exact or stable caret requirements.

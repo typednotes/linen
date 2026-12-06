@@ -7,6 +7,15 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 
 ## [Unreleased]
 
+## [5.2.0] - 2026-12-06
+
+### Added
+
+- Define semantic cell contracts with proof-bearing inputs and input-indexed
+  results. The standard signature and codec interfaces admit these refinements.
+- Adapt ordinary Lean values to fixed-arity JSON arguments using the standard
+  JSON instances, with optional validation for refined inputs and indexed results.
+
 ## [5.1.0] - 2026-12-05
 
 ### Added
