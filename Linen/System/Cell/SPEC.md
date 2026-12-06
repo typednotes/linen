@@ -72,8 +72,9 @@
   system libraries are accounted for in the build key and runtime profile.
 - **S11. Worker scaffold.** The standalone project plan pins Linen to an exact
   commit and selects the caller's Lean toolchain. It supplies Lake files,
-  an ignore rule, and a standard JSON-RPC stdio wrapper for the empty effect
-  row. Existing incompatible scaffold files cause refusal, existing ignore
+  an ignore rule, and a standard JSON-RPC stdio wrapper. The wrapper admits
+  pure computations and read-only metadata access to the worker's current
+  directory. Existing incompatible scaffold files cause refusal, existing ignore
   rules are preserved, and an identical scaffold needs no edits. The host
   supplies scoped reads and applies the plan. The author supplies the typed
   contract, codecs, and implementation at the two standard source paths.

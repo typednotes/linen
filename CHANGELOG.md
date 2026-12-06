@@ -7,6 +7,15 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 
 ## [Unreleased]
 
+## [5.3.0] - 2026-12-06
+
+### Added
+
+- Run standalone Cells with read-only metadata access to their working directory.
+- Grant directory enumeration and entry metadata independently from contents
+  access. Specify separate DNS and exact-peer TCP permissions, exact HTTP request
+  rules, and PostgreSQL table, operation, column, and predicate rules.
+
 ## [5.2.0] - 2026-12-06
 
 ### Added

@@ -50,16 +50,22 @@ private def reply (call : List Json → IO (Except String Json)) (line : String)
   match (Json.parse line >>= fromJson? : Except String Message) with
   | .error error => return some (.responseError .null .parseError error none)
   | .ok (.request id "call" (some (.arr args))) =>
-    match ← call args.toList with
-    | .ok value => return some (.response id value)
-    | .error error => return some (.responseError id .invalidParams error none)
+    try
+      match ← call args.toList with
+      | .ok value => return some (.response id value)
+      | .error error => return some (.responseError id .invalidParams error none)
+    catch error =>
+      return some (.responseError id .internalError (toString error) none)
   | .ok (.request id "call" _) => return some (.responseError id .invalidParams "expected positional arguments" none)
   | .ok (.request id _ _) => return some (.responseError id .methodNotFound "expected call" none)
   | .ok _ => return none
 
 /-- Serve the typed cell on stdin/stdout, with one JSON-RPC message per line. -/
 def main : IO Unit := do
-  let call := (← Cell.codecs).handler Cell.run (fun computation => pure (.ok computation.run))
+  let call := (← Cell.codecs).handler Cell.run (by
+    first
+    | exact System.Cell.Standalone.interpret
+    | exact fun computation => pure (.ok computation.run))
   let stdin ← IO.getStdin
   let stdout ← IO.getStdout
   repeat
@@ -112,10 +118,15 @@ def scaffold [Monad m] (cfg : Config) (read : String → m (Option String)) :
         throw s!"{file.path} already exists with different contents"
   return edits
 
-/-- The authoring interfaces required by the standard effect-free worker. -/
+/-- The authoring interfaces and effect rows supported by the standard worker. -/
 def authoringGuide : String :=
   "In Cell/Contract.lean import Linen.System.Cell and open System.Cell. " ++
-  "Define Cell.signature : Signature with Lean domain types Input and input-indexed Output, and effects := []. " ++
+  "Define Cell.signature : Signature with Lean domain types Input and input-indexed Output. " ++
+  "Use effects := [] for a pure cell. For the worker's current-directory metadata, " ++
+  "open Control.Monad.Effect.FileSystem and use effects := [CurrentDirectory]. " ++
+  "CurrentDirectory.entries returns an array with fields name : String, kind : IO.FS.FileType, and sizeBytes : Nat. " ++
+  "Use entry.kind == .file for regular files. This effect applies to immediate entries, including names with spaces, and does not follow symlinks. " ++
+  "These are the supported standalone rows. The worker supplies the interpreter. " ++
   "For preconditions or postconditions, define Cell.spec : Contract with that shape, Requires and Ensures, " ++
   "then use abbrev Cell.signature := Cell.spec.signature. Its inputs and results carry proofs, with .val for the underlying value. " ++
   "Define Cell.codecs : IO (Codecs Cell.signature) separately from the types. " ++
@@ -124,6 +135,6 @@ def authoringGuide : String :=
   "Use Codecs.ofJson for a constant output type with standard JSON instances. " ++
   "Use Codecs.withArguments for an indexed result or a result decoder that reconstructs a proof. " ++
   "In Cell/Implementation.lean, import Cell.Contract and define Cell.run : Cell.signature.Run. " ++
-  "It takes the declared input and returns the declared result in Eff []."
+  "It takes the declared input and returns the declared result in Eff Cell.signature.effects."
 
 end System.Cell.Project

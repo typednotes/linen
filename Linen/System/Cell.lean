@@ -8,6 +8,7 @@ import Linen.System.GitFn.Worker
 import Linen.System.Worker
 import Linen.System.Cell.Version
 import Linen.System.Cell.Archive
+import Linen.System.Cell.Standalone
 
 namespace System.Cell
 
