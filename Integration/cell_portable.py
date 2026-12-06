@@ -5,6 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import warnings
+import zipfile
 import tempfile
 import urllib.request
 import os
@@ -71,6 +73,49 @@ def main():
             assert "does not match the manifest" in cell("records", selection, check=False).stderr
             intent.write_bytes(saved)
 
+            archive = root / "increment.cell"
+            cell("pack", selection, archive)
+            archived = dict(selections[0], location=str(archive))
+            archive_selection = write("increment-archive.json", archived)
+            assert cell("pack", selection, archive, check=False).returncode
+            assert cell("verify", archive_selection).returncode == 0
+            assert json.loads(cell("records", archive_selection).stdout) == records
+            assert cell("run", archive_selection, input="41\n").stdout == "42\n"
+            unpacked = root / "unpacked"
+            cell("unpack", archive_selection, unpacked)
+            package_dir = Path(selections[0]["location"])
+            assert {p.name for p in unpacked.iterdir()} == {p.name for p in package_dir.iterdir()}
+            assert all(p.read_bytes() == (package_dir / p.name).read_bytes() for p in unpacked.iterdir())
+            assert cell("unpack", archive_selection, unpacked, check=False).returncode
+
+            invalid_archive = root / "invalid.cell"
+            invalid_selection = write("invalid-archive.json", dict(archived, location=str(invalid_archive)))
+            for invalid_name in ("../outside", "worker"):
+                with zipfile.ZipFile(invalid_archive, "w") as malformed:
+                    for member in package_dir.iterdir():
+                        malformed.write(member, member.name)
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", UserWarning)
+                        malformed.writestr(invalid_name, b"unexpected member")
+                refused = root / "refused"
+                assert cell("unpack", invalid_selection, refused, check=False).returncode
+                assert not refused.exists()
+                assert not (root / "outside").exists()
+
+            # Corrupt only the stored worker. The manifest and records are still directly readable.
+            with zipfile.ZipFile(invalid_archive, "w") as malformed:
+                for member in package_dir.iterdir():
+                    malformed.write(member, member.name)
+                worker_offset = malformed.getinfo("worker").header_offset + 30 + len("worker")
+            with invalid_archive.open("r+b") as handle:
+                handle.seek(worker_offset)
+                byte = handle.read(1)
+                handle.seek(worker_offset)
+                handle.write(bytes([byte[0] ^ 1]))
+            assert cell("inspect", invalid_selection).returncode == 0
+            assert cell("records", invalid_selection).returncode == 0
+            assert cell("verify", invalid_selection, check=False).returncode
+
             first = cell("run", selection, input="40\n").stdout
             assert cell("run", upgraded, input=first).stdout == "42\n"
             assert cell("run", selection, input='"bad input"\n', check=False).returncode
@@ -83,7 +128,7 @@ def main():
                 dict(label="second", op="map", function="inc", args=["first"])])
             events = write("events.json", [dict(subject="input", time=0, value=40),
                                             dict(subject="input", time=1, value=2**60)])
-            for package in selections:
+            for package in [*selections, archived]:
                 plan = write("plan.json", dict(graph=topology, placements=[dict(label="inc", package=package)]))
                 trace = json.loads(cell("graph", plan, events).stdout)
                 assert [v["next"] for v in trace["nodes"][-1]["events"]] == [42, 2**60 + 2]
@@ -104,7 +149,7 @@ def main():
                                                      placements=[dict(label="inc", release="math.increment")]))
             assert "lock differs" in cell("graph", invalid, events, check=False).stderr
 
-            with subprocess.Popen([binary, "cell", "serve", keyring, selection, "0"], env=env,
+            with subprocess.Popen([binary, "cell", "serve", keyring, archive_selection, "0"], env=env,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as server:
                 try:
                     assert select.select([server.stderr], [], [], 10)[0], "HTTP server did not start"
@@ -123,7 +168,7 @@ def main():
                 finally:
                     server.terminate()
                     server.wait(timeout=5)
-            print("PASS: metadata and tamper rejection, JSON pipes, JSON-RPC, HTTP and precompiled DAG replay")
+            print("PASS: signed .cell archives, metadata and tamper rejection, JSON pipes, JSON-RPC, HTTP and precompiled DAG replay")
             if options.output:
                 print(f"Signed demo packages and graph: {root}")
         finally:

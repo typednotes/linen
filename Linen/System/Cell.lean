@@ -7,6 +7,7 @@ import Linen.System.Git.Remote
 import Linen.System.GitFn.Worker
 import Linen.System.Worker
 import Linen.System.Cell.Version
+import Linen.System.Cell.Archive
 
 namespace System.Cell
 
@@ -292,7 +293,8 @@ def HttpsBase.check (url : String) : Except String HttpsBase := do
   unless validDns && path.all Git.Repository.isSegment do throw "invalid cell URL path or host"
   return ⟨root⟩
 
-/-- Where a package's fixed manifest, signature, and worker names are resolved. -/
+/-- Where a package's fixed manifest, signature, and worker names are resolved.
+    A local location may be a directory or a `.cell` archive. -/
 inductive Location where
   | local (directory : FilePath)
   | https (base : HttpsBase)
@@ -367,16 +369,33 @@ structure Attested where
   pin : Ref .manifest
   /-- Package location that supplied the manifest and signature. -/
   location : Location
+  private archive : Option Archive.Source
 
-private def attest (pin : Ref .manifest) (keyring : FilePath) (location : Location)
-    (expectedRuntime : Option Runtime) : IO Attested := do
-  let text ← requireUtf8 (← location.read "manifest.json" 65536)
+private def readMember (location : Location) (archive : Option Archive.Source)
+    (file : String) (limit : Nat) : IO ByteArray :=
+  match archive with
+  | some contents => contents.read file limit
+  | none => location.read file limit
+
+private def attestMembers (pin : Ref .manifest) (keyring : FilePath) (location : Location)
+    (expectedRuntime : Option Runtime) (archive : Option Archive.Source) : IO Attested := do
+  let text ← requireUtf8 (← readMember location archive "manifest.json" 65536)
   unless (← manifestPin text) == pin do throw (IO.userError "cell manifest differs from the selected pin")
   let manifest ← parseManifest text
   if let some runtime := expectedRuntime then
     unless manifest.runtime == runtime do throw (IO.userError "incompatible cell runtime or codecs")
-  verifySignature text (← location.read "manifest.asc" 65536) keyring
-  return ⟨manifest, pin, location⟩
+  verifySignature text (← readMember location archive "manifest.asc" 65536) keyring
+  return ⟨manifest, pin, location, archive⟩
+
+private def attest (pin : Ref .manifest) (keyring : FilePath) (location : Location)
+    (expectedRuntime : Option Runtime) : IO Attested := do
+  let archive ← match location with
+    | .local path =>
+      if path.extension == some "cell" && (← path.metadata).type != .dir then
+        (fun index => some (.indexed index)) <$> Archive.openIndex path maxArtifactBytes
+      else pure none
+    | .https _ => pure none
+  attestMembers pin keyring location expectedRuntime archive
 
 /-- Inspect an exact signed manifest using a project-authorized keyring.
 Use `openPackage` on the selected variant to verify its worker before execution. -/
@@ -388,7 +407,7 @@ def inspectPackage (pin : Ref .manifest) (keyring : FilePath) (location : Locati
     Older packages without these attachments remain inspectable by manifest. -/
 def Attested.readRecords (package : Attested) : IO Json := do
   let read (file : String) (digest : Digest) : IO Json := do
-    let bytes ← package.location.read file (4 * 1024 * 1024)
+    let bytes ← readMember package.location package.archive file (4 * 1024 * 1024)
     unless (← Digest.ofBytes bytes) == digest do
       throw (IO.userError s!"cell record {file} does not match the manifest")
     IO.ofExcept ((Json.parse (← requireUtf8 bytes)).mapError IO.userError)
@@ -595,9 +614,34 @@ def Manifest.makeFromFile (revision : Revision) (inputs : BuildInputs) (runtime 
 /-- Read a checked payload for inspection, regardless of its target. This does not
     grant a handle for execution or admit any dependency closure. -/
 def Attested.readWorker (signed : Attested) : IO ByteArray := do
-  let bytes ← signed.location.read "worker" signed.manifest.artifactBytes
+  let bytes ← readMember signed.location signed.archive "worker" signed.manifest.artifactBytes
   checkArtifact signed.manifest bytes
   return bytes
+
+private def verifyArchive (source : FilePath) (pin : Ref .manifest) (keyring : FilePath)
+    (contents : Archive.Contents) : IO Unit := do
+  let signed ← attestMembers pin keyring (.local source) none (some (.captured contents))
+  discard signed.readWorker
+  if contents.hasRecords then discard signed.readRecords
+
+/-- Package a signed directory as a `.cell` file. Check the manifest pin,
+    signature, worker digest and any authoring records before publication. -/
+def packArchive (pin : Ref .manifest) (keyring directory destination : FilePath) : IO Unit := do
+  unless destination.extension == some "cell" do throw (IO.userError "Cell output must end in .cell")
+  let contents ← Archive.capture directory maxArtifactBytes
+  verifyArchive directory pin keyring contents
+  Archive.publish destination fun stage => contents.writeArchive stage maxArtifactBytes
+
+/-- Verify a `.cell` archive and materialize its fixed members in a new
+    directory. The caller supplies the same trust inputs as for inspection. -/
+def unpackArchive (pin : Ref .manifest) (keyring source destination : FilePath) : IO Unit := do
+  let contents ← (← Archive.openIndex source maxArtifactBytes).snapshot
+  verifyArchive source pin keyring contents
+  Archive.publish destination fun stage => do
+    let directory := stage / "package"
+    IO.FS.createDir directory
+    contents.writeFiles directory
+    return directory
 
 private def loadWorker (signed : Attested) : IO Verified := do
   return ⟨signed.manifest, signed.pin, ← signed.readWorker⟩
@@ -671,6 +715,37 @@ structure Signature where
 def Signature.Run (s : Signature) : Type 1 :=
   (input : s.Input) → Control.Monad.Effect.Eff s.effects (s.Output input)
 
+/-- A semantic contract for a cell. The call shape determines the payload
+    types and permitted effects. A precondition selects valid inputs, and a
+    postcondition relates each successful result to its particular input. -/
+structure Contract where
+  /-- Input and indexed result types before applying the semantic predicates. -/
+  shape : Signature
+  /-- The proposition a caller must establish before executing the cell. -/
+  Requires : shape.Input → Prop := fun _ => True
+  /-- The proposition every returned value must satisfy at this input. -/
+  Ensures : (input : shape.Input) → shape.Output input → Prop := fun _ _ => True
+
+/-- An input carrying evidence that the cell may be called with it. -/
+abbrev Contract.Input (contract : Contract) : Type :=
+  { input : contract.shape.Input // contract.Requires input }
+
+/-- A result at the admitted input, carrying its postcondition proof. -/
+abbrev Contract.Output (contract : Contract) (input : contract.Input) : Type :=
+  { result : contract.shape.Output input.val // contract.Ensures input.val result }
+
+/-- Interpret the contract as a callable signature with the same effect row.
+    Standard typed codecs can reconstruct the witnesses during decoding. -/
+abbrev Contract.signature (contract : Contract) : Signature where
+  Input := contract.Input
+  Output := contract.Output
+  effects := contract.shape.effects
+
+/-- Implementations consume an admitted input and prove the guarantee for
+    every result they return through the declared effects. -/
+abbrev Contract.Run (contract : Contract) : Type 1 :=
+  contract.signature.Run
+
 /-- The caller and compiler agree on a versioned wire adapter. The result
 decoder checks a result against the same input sent to the worker. -/
 structure Codecs (sig : Signature) where
@@ -686,6 +761,70 @@ structure Codecs (sig : Signature) where
   encodeOutput : (input : sig.Input) → sig.Output input → Json
   /-- Decode a result while reconstructing any input-dependent witness. -/
   decodeOutput : (input : sig.Input) → Json → Except String (sig.Output input)
+
+/-- A positional argument adapter with a fixed, type-checked JSON arity. -/
+structure ArgumentCodec (α : Type) where
+  /-- Number of JSON arguments representing one typed input. -/
+  arity : Nat
+  /-- Encode the input into exactly `arity` values. -/
+  encode : α → Vector Json arity
+  /-- Decode a vector of the declared arity. -/
+  decode : Vector Json arity → Except String α
+
+/-- Represent `Unit` as a call with no arguments. -/
+def ArgumentCodec.none : ArgumentCodec Unit where
+  arity := 0
+  encode _ := #v[]
+  decode _ := .ok ()
+
+/-- Represent a standard Lean value as one positional argument. Lists,
+    arrays, and structures remain single values at this boundary. -/
+def ArgumentCodec.one (α : Type) [ToJson α] [FromJson α] : ArgumentCodec α where
+  arity := 1
+  encode value := #v[toJson value]
+  decode values := fromJson? values[0]
+
+/-- Concatenate two argument layouts in order. Nesting supports larger tuples. -/
+def ArgumentCodec.pair (left : ArgumentCodec α) (right : ArgumentCodec β) : ArgumentCodec (α × β) where
+  arity := left.arity + right.arity
+  encode input := (left.encode input.1).append (right.encode input.2)
+  decode values := do
+    let first ← left.decode ((values.take left.arity).cast (Nat.min_eq_left (Nat.le_add_right _ _)))
+    let second ← right.decode ((values.drop left.arity).cast (by simp))
+    return (first, second)
+
+/-- Reuse an argument layout for a refined input. The supplied validator
+    establishes the input predicate after decoding the underlying value. -/
+def ArgumentCodec.refine (codec : ArgumentCodec α) (validate : (value : α) → Except String (PLift (p value))) :
+    ArgumentCodec (Subtype p) where
+  arity := codec.arity
+  encode input := codec.encode input.val
+  decode args := do
+    let value ← codec.decode args
+    let proof ← validate value
+    return ⟨value, proof.down⟩
+
+/-- Use a fixed-width positional adapter and an input-indexed result codec.
+    The result decoder can reconstruct proofs using the original input. -/
+def Codecs.withArguments (contract : Ref .contract) (id : Ref .codec) (arguments : ArgumentCodec sig.Input)
+    (encodeOutput : (input : sig.Input) → sig.Output input → Json)
+    (decodeOutput : (input : sig.Input) → Json → Except String (sig.Output input)) : Codecs sig where
+  contract
+  id
+  encodeInput input := (arguments.encode input).toArray.toList
+  decodeInput values := do
+    let items := values.toArray
+    if same : items.size = arguments.arity then arguments.decode ⟨items, same⟩
+    else throw s!"expected {arguments.arity} positional arguments"
+  encodeOutput
+  decodeOutput
+
+/-- Use Lean's standard JSON instances for the result of a nondependent
+    signature. The supplied positional adapter controls the input layout. -/
+def Codecs.ofJson {α β : Type} [ToJson β] [FromJson β] {effects : List (Type → Type)}
+    (contract : Ref .contract) (id : Ref .codec) (arguments : ArgumentCodec α) :
+    Codecs ⟨α, fun _ => β, effects⟩ :=
+  Codecs.withArguments contract id arguments (fun _ => toJson) (fun _ => fromJson?)
 
 /-- Turn an already elaborated implementation into a wire handler. An
 executor supplies the effect interpreter separately for each invocation. -/

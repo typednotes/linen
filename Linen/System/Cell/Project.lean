@@ -114,14 +114,16 @@ def scaffold [Monad m] (cfg : Config) (read : String → m (Option String)) :
 
 /-- The authoring interfaces required by the standard effect-free worker. -/
 def authoringGuide : String :=
-  "In Cell/Contract.lean import Linen.System.Cell directly. " ++
-  "Define abbrev Cell.signature : System.Cell.Signature with fields Input (type), " ++
-  "Output (input-indexed type), and effects := []. " ++
-  "Define Cell.codecs : IO (System.Cell.Codecs Cell.signature) with fields contract and id " ++
-  "(typed refs wrapping the digests returned by Digest.ofBytes in IO), " ++
-  "encodeInput (input to List Lean.Json), decodeInput (List Lean.Json to Except String input), " ++
-  "encodeOutput (input and result to Lean.Json), and decodeOutput (input and Lean.Json to Except String result). " ++
-  "In Cell/Implementation.lean, import Cell.Contract and define Cell.run : Cell.signature.Run " ++
-  "as a function from the typed input to Eff [] of the result."
+  "In Cell/Contract.lean import Linen.System.Cell and open System.Cell. " ++
+  "Define Cell.signature : Signature with Lean domain types Input and input-indexed Output, and effects := []. " ++
+  "For preconditions or postconditions, define Cell.spec : Contract with that shape, Requires and Ensures, " ++
+  "then use abbrev Cell.signature := Cell.spec.signature. Its inputs and results carry proofs, with .val for the underlying value. " ++
+  "Define Cell.codecs : IO (Codecs Cell.signature) separately from the types. " ++
+  "Use contract and codec refs ⟨digest⟩ wrapping digests returned by Digest.ofBytes in IO. " ++
+  "ArgumentCodec.none, one, and pair map ordinary Lean inputs to positional arguments. Use ArgumentCodec.refine to supply input proofs. " ++
+  "Use Codecs.ofJson for a constant output type with standard JSON instances. " ++
+  "Use Codecs.withArguments for an indexed result or a result decoder that reconstructs a proof. " ++
+  "In Cell/Implementation.lean, import Cell.Contract and define Cell.run : Cell.signature.Run. " ++
+  "It takes the declared input and returns the declared result in Eff []."
 
 end System.Cell.Project

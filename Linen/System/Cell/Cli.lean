@@ -94,6 +94,8 @@ private def serve (p : Verified) (port : UInt16) : IO Unit :=
 
 private def usage : String :=
   "Usage: linen cell COMMAND\n\n" ++
+  "  pack KEYRING SELECTION.json OUT.cell  Verify and archive a signed directory package\n" ++
+  "  unpack KEYRING SELECTION.json NEW_DIR Verify and unpack a signed .cell archive\n" ++
   "  inspect KEYRING SELECTION.json [...]   Print authenticated manifests for any target\n" ++
   "  verify KEYRING SELECTION.json [...]    Verify the compiled payload for each selected target\n" ++
   "  records KEYRING SELECTION.json         Read authenticated intent, constraints and contract\n" ++
@@ -102,7 +104,7 @@ private def usage : String :=
   "  rpc KEYRING SELECTION.json             Exchange newline-delimited JSON-RPC call messages\n" ++
   "  serve KEYRING SELECTION.json [PORT]    Serve /invoke and pinned /call on loopback (default 8080)\n" ++
   "  graph KEYRING PLAN.json EVENTS.json    Run a reactive graph of precompiled cells\n\n" ++
-  "Selections supply location, exact pin and runtime. See docs/cell-packages.md.\n" ++
+  "Selections supply location, exact pin and runtime. Local paths may name a .cell file.\n" ++
   "Example: printf '4\\n' | linen cell run trust.gpg increment.json\n"
 
 private def operator (keyring : String) (selection : String) : IO Verified := do
@@ -113,11 +115,19 @@ private def inspect (keyring : String) (selection : String) : IO Attested := do
   let p : PackageRef ← readConfig selection
   inspectPackage p.pin ⟨keyring⟩ (← get p.packageLocation)
 
+private def archiveCommand (packing : Bool) (keyring selection output : String) : IO Unit := do
+  let package : PackageRef ← readConfig selection
+  let .local path ← get package.packageLocation | throw (IO.userError "use a local package path")
+  if packing then packArchive package.pin ⟨keyring⟩ path ⟨output⟩
+  else unpackArchive package.pin ⟨keyring⟩ path ⟨output⟩
+
 /-- The standalone cell subcommands keep stdout exclusively for response data. -/
 def main (args : List String) : IO UInt32 := do
   try
     match args with
     | [] | ["-h"] | ["--help"] => IO.print usage
+    | ["pack", keyring, selection, output] => archiveCommand true keyring selection output
+    | ["unpack", keyring, selection, output] => archiveCommand false keyring selection output
     | "inspect" :: keyring :: first :: rest =>
       let variants ← (first :: rest).mapM fun selection => do
         let p ← inspect keyring selection
