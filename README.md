@@ -296,6 +296,7 @@ for the full per-module feature list and module table.
 - **`System.Cell`** — signed precompiled Lean cells with semantic releases,
   dependency locks by target, dependent input and result contracts, and typed local or HTTPS calls.
   Standard codecs map Lean values to positional JSON at the worker boundary.
+  Standalone Cells can inspect metadata in their current directory.
   `System.Cell.Project` scaffolds standalone workers. `linen cell` packages
   signed variants as `.cell` archives and runs them as JSON pipelines, HTTP
   services, or observable DAGs.

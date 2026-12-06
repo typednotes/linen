@@ -2443,8 +2443,13 @@ the secrets, never their values.
 | `Linen.Control.Monad.Effect.Reader` | reader effect over `Eff`: `ask`/`asks`/`runReader`/`withReader` |
 | `Linen.Control.Monad.Effect.State` | state effect over `Eff`: `get`/`put`/`modify`/`gets`/`runState`/`evalState`/`execState` |
 | `Linen.Control.Monad.Effect.Producer` | pure sequential scripts: `yield`/`yieldAll`/`wait`, JSON-cursor `run` steps, and repeating `every` sources with caller-owned scheduling |
+| `Linen.Control.Monad.Effect.FileSystem.CurrentDirectory` | separate directory enumeration and metadata permissions at a host-selected root |
+| `Linen.Control.Monad.Effect.Network` | independently allowed DNS resolution and exact-peer TCP with directional byte limits |
+| `Linen.Control.Monad.Effect.Restricted` | additional proof-checked policies on base effect requests |
 | `Linen.Control.Monad.Effect.FileSystem` | capability-restricted filesystem effect: `Capability`, `CanRead`/`CanWrite`/`CanDelete` proof obligations, `readFile`/`writeFile`/`deleteFile`, `runFileSystem` |
 | `Linen.Control.Monad.Effect.HTTP` | capability-restricted HTTP client effect: method and URL permissions, `u!` URL literals, `runHTTP`/`runHTTPWith`, and `OperationHTTP` for typed operations that share a method and URL |
+| `Linen.Control.Monad.Effect.HTTP.Restricted` | exact routes with header, query-field and request-body limits |
+| `Linen.Control.Monad.Effect.PostgreSQL.Restricted` | table-and-operation-specific columns and required predicate conjuncts |
 | `Linen.Control.Monad.Effect.PostgreSQL` | capability-restricted PostgreSQL effect: capability-pinned database/user, `CanSelect`/`CanInsert`/`CanUpdate`/`CanDelete` proof obligations, table scope, parameterised `Query` AST, `runPostgreSQL`/`dryRun` |
 | `Linen.Control.Monad.Effect.Connector` | credential-free named operations on exact/recursive resource scopes; four-ceiling authority witnesses, request/response byte bounds, strict runtime decoding and proved semantic narrowing |
 | `Linen.Control.Concurrent.STM.TVar` | transactional variable over `IO.Ref`: `newTVarIO`/`readTVar`/`writeTVar`/`modifyTVar'` |

@@ -603,6 +603,7 @@ import LinenTest.Linen.System.WorkerTest
 import LinenTest.Linen.System.Cell.VersionTest
 import LinenTest.Linen.System.CellTest
 import LinenTest.Linen.System.Cell.ProjectTest
+import LinenTest.Linen.Control.Monad.Effect.GranularTest
 import LinenTest.Linen.System.Cell.RunTest
 import LinenTest.Linen.System.LakeLogTest
 import LinenTest.Linen.System.Git.RemoteTest

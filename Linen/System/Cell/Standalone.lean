@@ -1,0 +1,33 @@
+/- The effect rows admitted by the standard standalone Cell worker. -/
+import Linen.Control.Monad.Effect.FileSystem.CurrentDirectory
+
+namespace System.Cell.Standalone
+
+open Control.Monad.Effect
+open Control.Monad.Effect.FileSystem (CurrentDirectory)
+
+/-- The standalone worker's supported effect rows. -/
+inductive Runtime : List (Type → Type) → Type 1 where
+  /-- Compute a pure result. -/
+  | pure : Runtime []
+  /-- Read metadata in the worker's current directory. -/
+  | directory : Runtime [CurrentDirectory]
+
+/-- Evidence that a signature's effect row has a standalone runtime. -/
+class Supported (effects : List (Type → Type)) where
+  /-- The runtime that can interpret this row. -/
+  runtime : Runtime effects
+
+instance : Supported [] := ⟨.pure⟩
+instance : Supported [CurrentDirectory] := ⟨.directory⟩
+
+/-- Evaluate a standalone computation with the runtime for its declared row.
+    The directory runtime is rooted at the worker's working directory. -/
+def interpret {effects : List (Type → Type)} [supported : Supported effects] {α : Type}
+    (computation : Eff effects α) : IO (Except String α) :=
+  match supported.runtime with
+  | .pure => pure (.ok computation.run)
+  | .directory => do
+    return .ok (← CurrentDirectory.runAt ⟨"."⟩ computation)
+
+end System.Cell.Standalone

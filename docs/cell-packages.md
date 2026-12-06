@@ -21,8 +21,17 @@ edits in its selected directory. `System.Cell.Project.Sources.files` supplies th
 standard paths for the typed contract and implementation. Build the resulting
 project with `lake build cell-worker`.
 
-The scaffold is for cells with an empty effect row. Compiler admission and
-signing use the same workflow as any other cell worker.
+The scaffold supports pure Cells and current-directory metadata Cells.
+Compiler admission and signing use the same workflow for both rows.
+
+For a directory listing, import `Linen.System.Cell`, open
+`Control.Monad.Effect.FileSystem`, and use `effects := [CurrentDirectory]`.
+`CurrentDirectory.entries` returns immediate entries with `name`, `kind`,
+and `sizeBytes`. Keep the Cell's input and output in Lean types and format
+sizes in the implementation. Filter `kind == .file` to list regular files.
+Run the worker from the directory you want to inspect. The worker reports
+symbolic links as links and reads neither their targets nor file contents.
+[Granular effect contracts](../Linen/Control/Monad/Effect/SPEC.md).
 
 ## Specify a dependent contract
 
