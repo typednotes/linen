@@ -43,7 +43,8 @@ def providedContract (source : String) : File :=
 open Lean Elab Command in
 run_cmd do
   unless (← getEnv).contains `Cell.spec do
-    elabCommand (← `(abbrev Cell.spec : System.Cell.Contract := { shape := Cell.signature }))
+    let spec := mkIdent `_root_.Cell.spec
+    elabCommand (← `(abbrev $spec : System.Cell.Contract := { shape := _root_.Cell.signature }))
 "#⟩
 
 /-- The Lake target for the standard worker executable. -/

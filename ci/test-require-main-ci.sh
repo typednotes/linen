@@ -152,8 +152,8 @@ for helper in "$@"; do
     export API_RESPONSE API_JOBS API_HISTORY API_ANNOTATIONS API_SECOND_ANNOTATIONS
     API_RESPONSE=$(jq -c '.workflow_runs[0] += {conclusion:"failure",id:123,run_attempt:2}' <<< "$good")
     jobs=$(jq -nc --arg sha "$base" '
-      ["build (ubuntu-24.04)", "build (ubuntu-24.04-arm)", "build (macos-latest)",
-       "Consumer build (ubuntu-24.04)", "Consumer build (ubuntu-24.04-arm)",
+      ["build (ubuntu-latest)", "build (ubuntu-24.04-arm)", "build (macos-latest)",
+       "Consumer build (ubuntu-latest)", "Consumer build (ubuntu-24.04-arm)",
        "A host that cannot seal DuckDB fails loudly"] |
       map({name:., head_sha:$sha, run_id:123, run_attempt:1, status:"completed", conclusion:"success"}) |
       . + [{name:"Consumer build (macos-latest)", head_sha:$sha, run_id:123, run_attempt:2,
@@ -184,7 +184,7 @@ for helper in "$@"; do
       run_attempt:2,conclusion:"cancelled"}' <<< "$history")
     API_SECOND_ANNOTATIONS=$(jq -c '.[0:1]' <<< "$annotations")
     expect pass 'verified Linux and macOS runner cancellations are both waivable' lean_action_ci.yml
-    grep -Fxq 'build (ubuntu-24.04)' "$scratch/log"
+    grep -Fxq 'build (ubuntu-latest)' "$scratch/log"
     grep -Fxq 'Consumer build (macos-latest)' "$scratch/log"
     API_SECOND_ANNOTATIONS='[]'
     expect fail 'every waived cancellation needs independent API evidence' lean_action_ci.yml

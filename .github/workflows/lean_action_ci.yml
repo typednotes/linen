@@ -17,6 +17,8 @@ concurrency:
 
 jobs:
   build:
+    # Keep the protected check name while using the pinned x64 runner.
+    name: build (${{ matrix.os == 'ubuntu-24.04' && 'ubuntu-latest' || matrix.os }})
     strategy:
       # Never cancel one platform because another failed. These legs fail for
       # genuinely different reasons — the whole point of running them is to see
@@ -147,7 +149,7 @@ jobs:
   # Only the FFI-bearing modules are imported: the point is to link, not to
   # re-run a suite the matrix above already ran.
   consumer:
-    name: Consumer build (${{ matrix.os }})
+    name: Consumer build (${{ matrix.os == 'ubuntu-24.04' && 'ubuntu-latest' || matrix.os }})
     strategy:
       fail-fast: false
       matrix:
