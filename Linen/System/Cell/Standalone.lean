@@ -1,4 +1,5 @@
 /- The effect rows admitted by the standard standalone Cell worker. -/
+import Lean.Data.Json
 import Linen.Control.Monad.Effect.FileSystem.CurrentDirectory
 
 namespace System.Cell.Standalone
@@ -12,6 +13,17 @@ inductive Runtime : List (Type → Type) → Type 1 where
   | pure : Runtime []
   /-- Read metadata in the worker's current directory. -/
   | directory : Runtime [CurrentDirectory]
+
+/-- The standalone effect selection used by project authors. -/
+inductive Effects where
+  | pure
+  | currentDirectory
+  deriving Lean.FromJson
+
+/-- The exact effect row admitted by the standard worker for this selection. -/
+def Effects.row : Effects → List (Type → Type)
+  | .pure => []
+  | .currentDirectory => [CurrentDirectory]
 
 /-- Evidence that a signature's effect row has a standalone runtime. -/
 class Supported (effects : List (Type → Type)) where

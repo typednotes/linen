@@ -33,6 +33,10 @@ Run the worker from the directory you want to inspect. The worker reports
 symbolic links as links and reads neither their targets nor file contents.
 [Granular effect contracts](../Linen/Control/Monad/Effect/SPEC.md).
 
+For a caller-authored Lean interface, `Project.providedContract` preserves the
+module and supplies the standard `Cell.spec` entry for a bare `Cell.signature`.
+The worker and host continue to check the resulting contract and codecs.
+
 ## Specify a dependent contract
 
 `System.Cell.Contract` combines the Lean call shape with semantic predicates.
@@ -153,7 +157,10 @@ def invoke (cell : Verified) (codec : Codecs sig) (input : sig.Input) :
   cell.runLocal codec (Local.call (sig := sig) input)
 ```
 
-Put multiple calls in one `runLocal` program to reuse the same process.
+Put multiple calls in one `runLocal` program to reuse the same process. Graph
+hosts can use `Verified.withTypedCall` to bind a dependent call for the scope of
+one worker process. `ReactivePlan.runWith` lets the host resolve exact locked
+pins omitted from the plan's explicit location table.
 The codec bundle pins both the Lean contract and its wire representation.
 
 The wire protocol packages one native executable per variant. It uses

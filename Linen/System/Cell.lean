@@ -880,6 +880,17 @@ def Verified.withJsonCall (package : Verified)
       let line ← IO.ofExcept ((System.Worker.Line.check (GitFn.request id args)).mapError IO.userError)
       return GitFn.reply id (← worker.call line timeoutMillis)
 
+/-- Use a scoped dependent call in a host's graph or request handler. The
+    worker and codecs are pinned together and the result decoder receives the
+    exact input used for the call. -/
+def Verified.withTypedCall (package : Verified) (codecs : Codecs sig)
+    (use : ((input : sig.Input) → IO (Except String (sig.Output input))) → IO α) : IO α := do
+  package.checkCodecs codecs
+  package.withJsonCall fun call =>
+    use fun input => do
+      let result ← call (codecs.encodeInput input)
+      return result >>= codecs.decodeOutput input
+
 /-- Run several typed calls on one worker process. Stage the verified bytes in
 the host's private temporary directory. Each run owns and reaps its process. -/
 def Verified.runLocal (package : Verified) (codecs : Codecs sig) (action : Local sig .open_ post α) : IO α := do
