@@ -23,11 +23,13 @@ structure ReactiveLock where
   packages : List PackageRef
   deriving ToJson, FromJson
 
-private def ReactiveLock.admit (selection : ReactiveLock) (keyring : System.FilePath) : IO AdmittedLock :=
+/-- Verify a lock using explicit locations and the host’s manifest lookup. -/
+def ReactiveLock.admit (selection : ReactiveLock) (keyring : System.FilePath)
+    (locate : Ref .manifest → IO Location) : IO AdmittedLock :=
   selection.lock.admit selection.pin selection.roots keyring fun pin => do
-    let some p := selection.packages.find? (·.pin == pin)
-      | throw (IO.userError "missing location for pinned graph cell")
-    IO.ofExcept (p.packageLocation.mapError IO.userError)
+    if let some p := selection.packages.find? (·.pin == pin) then
+      IO.ofExcept (p.packageLocation.mapError IO.userError)
+    else locate pin
 
 /-- An operator-selected graph and its immutable worker bindings. -/
 structure ReactivePlan where
@@ -61,14 +63,15 @@ private def withBindings (packages : List (Lean.Name × Verified)) (registry : R
 /-- Run one set of occurrences against the selected prebuilt graph. All placements
     are verified before workers can execute. A new call can load a new plan without
     compiling or changing the pins of an in-progress run. -/
-def ReactivePlan.run (plan : ReactivePlan) (events : List Event) (keyring : System.FilePath) : IO Json := do
+def ReactivePlan.runWith (plan : ReactivePlan) (events : List Event) (keyring : System.FilePath)
+    (locate : Ref .manifest → IO Location) : IO Json := do
   let get {α} (result : Except String α) := IO.ofExcept (result.mapError IO.userError)
   unless plan.placements.length ≤ 16 && events.length ≤ 1024 do
     throw (IO.userError "cell graph supports at most 16 placements and 1024 occurrences")
   let names ← plan.placements.mapM (fun placement => get (parseLabel placement.label))
   unless names.length == names.eraseDups.length do throw (IO.userError "duplicate cell placement")
   let topology ← get (Data.Json.Value.ofLeanJson plan.graph)
-  let closure ← plan.closure.mapM (·.admit keyring)
+  let closure ← plan.closure.mapM (·.admit keyring locate)
   let packages ← (names.zip plan.placements).mapM fun (label, placement) => do
     let worker ← match placement.package, placement.release, closure with
       | some p, none, _ => p.openLocal keyring
@@ -88,5 +91,9 @@ def ReactivePlan.run (plan : ReactivePlan) (events : List Event) (keyring : Syst
     let trace ← graph.runM occurrences
     return Json.mkObj [("faults", toJson trace.faults), ("nodes", toJson (trace.toList.map fun (name, stream) =>
       Json.mkObj [("label", toJson name.toString), ("events", toJson (stream.map traceEvent))]))]
+
+/-- Run with the explicit locations carried by the plan. -/
+def ReactivePlan.run (plan : ReactivePlan) (events : List Event) (keyring : System.FilePath) : IO Json :=
+  plan.runWith events keyring fun _ => throw (IO.userError "missing location for pinned graph cell")
 
 end System.Cell

@@ -35,6 +35,18 @@ structure Sources where
 def Sources.files (sources : Sources) : Array File :=
   #[⟨"Cell/Contract.lean", sources.contract⟩, ⟨"Cell/Implementation.lean", sources.implementation⟩]
 
+/-- Freeze a caller's Lean module as the contract. A bare Cell.signature is
+    promoted to a semantic contract with the default predicates. -/
+def providedContract (source : String) : File :=
+  ⟨"Cell/Contract.lean", source ++ r#"
+
+open Lean Elab Command in
+run_cmd do
+  unless (← getEnv).contains `Cell.spec do
+    let spec := mkIdent `_root_.Cell.spec
+    elabCommand (← `(abbrev $spec : System.Cell.Contract := { shape := _root_.Cell.signature }))
+"#⟩
+
 /-- The Lake target for the standard worker executable. -/
 def target : String := "cell-worker"
 

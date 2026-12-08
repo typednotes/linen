@@ -7,6 +7,13 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 
 ## [Unreleased]
 
+## [5.4.0] - 2026-12-08
+
+### Added
+
+- Wrap a caller-supplied Lean signature as a standalone Cell contract.
+- Provide scoped typed calls to pinned precompiled workers and let graph hosts locate locked packages by manifest digest.
+
 ## [5.3.0] - 2026-12-06
 
 ### Added

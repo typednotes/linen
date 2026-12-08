@@ -192,6 +192,9 @@ private def checkDependencies (dir keyring : System.FilePath) (pin : Ref .manife
   let sum ← worker.runLocal (codecs contract host) (Local.call (sig := addition) (10, 20))
   unless worker.pin == app.pin && sum.toOption == some 30 do
     throw (IO.userError "replayed dependency lock did not execute its original worker")
+  worker.withTypedCall (codecs contract host) fun call => do
+    unless (← call (19, 23)).toOption == some 42 do
+      throw (IO.userError "scoped typed call returned the wrong sum")
   let unlocked ← (openPackage { pin := app.pin, runtime := host, keyring } app.location).toBaseIO
   unless !unlocked.isOk do throw (IO.userError "a dependency package opened outside a lock")
   let incomplete : Lockfile ← io (Lean.fromJson?

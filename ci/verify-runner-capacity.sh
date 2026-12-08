@@ -10,8 +10,8 @@ repo="repos/$GITHUB_REPOSITORY"
 jobs=$(gh api --method GET "$repo/actions/runs/$run_id/jobs?filter=latest&per_page=100")
 waived=$(jq -cer --arg sha "$sha" --arg repo "$repo" --argjson attempt "$attempt" '
   def expected:
-    ["build (ubuntu-24.04)", "build (ubuntu-24.04-arm)", "build (macos-latest)",
-     "Consumer build (ubuntu-24.04)", "Consumer build (ubuntu-24.04-arm)",
+    ["build (ubuntu-latest)", "build (ubuntu-24.04-arm)", "build (macos-latest)",
+     "Consumer build (ubuntu-latest)", "Consumer build (ubuntu-24.04-arm)",
      "Consumer build (macos-latest)", "A host that cannot seal DuckDB fails loudly"];
   select(.total_count == (expected | length) and
     (.jobs | map(.name) | sort) == (expected | sort) and
