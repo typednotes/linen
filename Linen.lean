@@ -110,6 +110,7 @@ import Linen.Control.Profunctor.Types
 import Linen.Control.Profunctor.Unsafe
 import Linen.Control.Profunctor.Yoneda
 import Linen.Control.Reactive
+import Linen.Control.Observable
 import Linen.Control.Reactive.Graph
 import Linen.Control.Reactive.Builder
 import Linen.Control.Reactive.Run
