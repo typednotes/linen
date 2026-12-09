@@ -1,5 +1,6 @@
 /- Tests for versioned packages and input-indexed wire contracts. -/
 import Linen.System.Cell
+import Linen.System.Cell.Signature
 
 namespace Tests.System.Cell
 open _root_.System.Cell
@@ -29,6 +30,38 @@ example (_package : Attested) (_manifest : Manifest) : True := by
   fail_if_success
     have _ : Attested := { _package with manifest := _manifest }
   trivial
+
+private abbrev ProjectIndex := Nat
+private def ProjectOutput (n : ProjectIndex) := Fin (n + 1)
+
+private def dependentCell (n : ProjectIndex) : Eff [] (ProjectOutput n) :=
+  pure ⟨0, Nat.zero_lt_succ n⟩
+
+private def dependentSignature : Signature :=
+  { Input := ProjectIndex, Output := ProjectOutput, effects := [] }
+
+-- S17: Expand definitions without changing the dependent result or effect row.
+open Lean Elab Command Meta in
+run_cmd liftTermElabM do
+  let original := (← getConstInfo ``dependentCell).type
+  let expanded ← SignatureView.expandedType original
+  unless ← isDefEq original expanded do throwError "expanded Cell type changed its meaning"
+  let names := expanded.getUsedConstants
+  unless names.contains ``Fin && names.contains ``Nat && names.contains ``Eff &&
+      !names.contains ``ProjectIndex && !names.contains ``ProjectOutput do
+    throwError "expanded Cell type should retain only library references"
+  let described ← SignatureView.expandedType (← SignatureView.declarationType ``dependentSignature)
+  unless ← isDefEq described original do throwError "signature record should export its invocation type"
+
+private structure ProjectRecord where
+  item : Nat
+
+private def nominalCell (input : ProjectRecord) : Nat := input.item
+
+-- A fresh nominal type is not definitionally equal to its underlying fields.
+/-- error: cannot inline 'Tests.System.Cell.ProjectRecord' in a Cell signature; use an exposed definition over Lean or Linen types -/
+#guard_msgs in
+#cell_signature nominalCell
 
 -- S6: Preserve the original v2 rendering and native build key. The signed
 -- optional release changes the manifest pin, and malformed release fields fail.

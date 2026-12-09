@@ -301,7 +301,8 @@ for the full per-module feature list and module table.
   Standalone Cells can inspect metadata in their current directory.
   `System.Cell.Project` scaffolds standalone workers. `linen cell` packages
   signed variants as `.cell` archives and runs them as JSON pipelines, HTTP
-  services, or observable DAGs.
+  services, or observable DAGs. `linen cell signature` displays the expanded
+  Lean type, with terminal colors or structured highlight ranges.
   See [Precompiled Lean cells](docs/cell-packages.md).
 - **`System.Worker`** — bounded, serialized persistent line-protocol processes,
   typed request framing, deadlines, UTF-8 validation and synchronized retirement.

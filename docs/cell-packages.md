@@ -116,6 +116,37 @@ linen cell verify trust.gpg increment-archive.json
 linen cell unpack trust.gpg increment-archive.json increment-unpacked
 ```
 
+## Inspect an expanded signature
+
+```sh
+lake env .lake/build/bin/linen cell signature trust.gpg increment-archive.json
+lake env .lake/build/bin/linen cell signature trust.gpg increment-archive.json --json
+```
+
+The command verifies the selected manifest and reads its signed contract record.
+It expands the type and prints fully qualified Lean and Linen constants.
+Terminal output is syntax-colored; `NO_COLOR=1` disables ANSI escapes.
+`--json` returns `text` and `spans`, whose offsets count UTF-8 bytes.
+
+An archive can omit its source definitions. When a recorded type uses project
+aliases, run with `--checked-source` and use `lake env` in the matching pinned
+checkout after compiling the declaration's module. This reads the declaration
+named in the signed manifest from the local Lean search path. It does not fetch
+source, compile the Cell, or start its worker. To inspect a checked declaration
+directly while authoring a Cell:
+
+```lean
+import Linen.System.Cell.Signature
+
+abbrev Count := Nat
+def increment (n : Count) : Count := n + 1
+#cell_signature increment  -- Nat → Nat
+```
+
+Exposed definitions inline transitively. A project-defined nominal type, axiom,
+or opaque definition has no equivalent structural expansion; extraction reports
+the name instead of presenting a different type.
+
 ## From source to a typed call
 
 1. Lode writes the Lean contract and implementation. Use `Contract.Run` for

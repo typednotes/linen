@@ -1,5 +1,6 @@
 /- Linen's operator CLI for inspecting and running precompiled cells. -/
 import Linen.System.Cell.Reactive
+import Linen.System.Cell.Signature
 import Std.Http
 
 namespace System.Cell.Cli
@@ -99,13 +100,26 @@ private def usage : String :=
   "  inspect KEYRING SELECTION.json [...]   Print authenticated manifests for any target\n" ++
   "  verify KEYRING SELECTION.json [...]    Verify the compiled payload for each selected target\n" ++
   "  records KEYRING SELECTION.json         Read authenticated intent, constraints and contract\n" ++
+  "  signature KEYRING SELECTION.json [--json] [--checked-source]\n" ++
+  "                                          Print an expanded Lean type without running the Cell\n" ++
   "  run KEYRING SELECTION.json             Pipe one JSON value per line into a unary cell\n" ++
   "  args KEYRING SELECTION.json            Pipe a positional JSON array per line\n" ++
   "  rpc KEYRING SELECTION.json             Exchange newline-delimited JSON-RPC call messages\n" ++
   "  serve KEYRING SELECTION.json [PORT]    Serve /invoke and pinned /call on loopback (default 8080)\n" ++
   "  graph KEYRING PLAN.json EVENTS.json    Run a reactive graph of precompiled cells\n\n" ++
   "Selections supply location, exact pin and runtime. Local paths may name a .cell file.\n" ++
+  "Use lake env with signature so Lean can find the compiled modules. --checked-source\n" ++
+  "reads the declaration from your locally compiled, pinned source checkout.\n" ++
   "Example: printf '4\\n' | linen cell run trust.gpg increment.json\n"
+
+private def signatureHelp : String :=
+  "Usage: linen cell signature KEYRING SELECTION.json [--json] [--checked-source]\n\n" ++
+  "Print the authenticated Cell's expanded Lean type without starting the worker.\n" ++
+  "  --json            Output plain text and UTF-8 highlight ranges as JSON.\n" ++
+  "  --checked-source  Resolve the manifest's declaration in the locally compiled,\n" ++
+  "                    pinned checkout, for aliases not present in the archive.\n\n" ++
+  "Run under lake env. Terminal colors respect NO_COLOR.\n" ++
+  "Example: lake env linen cell signature trust.gpg increment.json --json\n"
 
 private def operator (keyring : String) (selection : String) : IO Verified := do
   let p : PackageRef ← readConfig selection
@@ -142,6 +156,13 @@ def main (args : List String) : IO UInt32 := do
       IO.println (toJson verified).compress
     | ["records", keyring, selection] =>
       IO.println (← (← inspect keyring selection).readRecords).compress
+    | ["signature", "--help"] | ["signature", "-h"] => IO.print signatureHelp
+    | "signature" :: keyring :: selection :: flags =>
+      unless flags.all (fun flag => flag == "--json" || flag == "--checked-source") do
+        throw (IO.userError "signature accepts only --json and --checked-source")
+      let document ← SignatureView.extract (← inspect keyring selection) (flags.contains "--checked-source")
+      if flags.contains "--json" then IO.println (toJson document).compress
+      else IO.println (document.terminal (← System.Console.Ansi.wanted))
     | ["serve", keyring, selection] => serve (← operator keyring selection) 8080
     | [mode, keyring, selection] =>
       let mode ← get (match mode with

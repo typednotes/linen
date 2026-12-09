@@ -7,6 +7,12 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 
 ## [Unreleased]
 
+### Added
+
+- Inspect Cell signatures as expanded Lean types with terminal syntax colors
+  or structured highlight ranges, and export a checked declaration with
+  `#cell_signature`.
+
 ## [5.5.0] - 2026-12-09
 
 ### Added

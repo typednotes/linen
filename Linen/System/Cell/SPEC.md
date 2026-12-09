@@ -117,3 +117,11 @@
   available records before publishing staged output. Inspection and execution
   use the same admission checks as a directory. Executing a worker uses only
   bytes already verified against the signed manifest.
+- **S17. Expanded signature view.** The checker unfolds exposed project
+  definitions in a declaration type and preserves library dependencies,
+  dependent binders and effect rows. It refuses project names lacking an
+  inlineable definition. Package inspection authenticates the manifest
+  and signature record, interprets only plain type syntax in the trusted
+  library environment, and never starts the worker. A local compiled
+  declaration can supply the definitions absent from a package record.
+  Plain text and highlighted UTF-8 byte ranges describe the same Lean type.

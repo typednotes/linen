@@ -403,20 +403,25 @@ Use `openPackage` on the selected variant to verify its worker before execution.
 def inspectPackage (pin : Ref .manifest) (keyring : FilePath) (location : Location) : IO Attested :=
   attest pin keyring location none
 
+private def Attested.readRecord (package : Attested) (file : String) (digest : Digest) : IO Json := do
+  let bytes ← readMember package.location package.archive file (4 * 1024 * 1024)
+  unless (← Digest.ofBytes bytes) == digest do
+    throw (IO.userError s!"cell record {file} does not match the manifest")
+  IO.ofExcept ((Json.parse (← requireUtf8 bytes)).mapError IO.userError)
+
+/-- Read just the authenticated contract without fetching the other authoring records. -/
+def Attested.readContract (package : Attested) : IO Json :=
+  package.readRecord "contract.json" package.manifest.revision.contractSha256.digest
+
 /-- Read fixed authoring records whose bytes are bound by the authenticated manifest.
     The intent record may carry the natural-language intent, source snapshot and docs.
     Older packages without these attachments remain inspectable by manifest. -/
 def Attested.readRecords (package : Attested) : IO Json := do
-  let read (file : String) (digest : Digest) : IO Json := do
-    let bytes ← readMember package.location package.archive file (4 * 1024 * 1024)
-    unless (← Digest.ofBytes bytes) == digest do
-      throw (IO.userError s!"cell record {file} does not match the manifest")
-    IO.ofExcept ((Json.parse (← requireUtf8 bytes)).mapError IO.userError)
   let revision := package.manifest.revision
   return Json.mkObj [
-    ("intent", ← read "intent.json" revision.intentSha256.digest),
-    ("constraints", ← read "constraints.json" revision.constraintsSha256.digest),
-    ("contract", ← read "contract.json" revision.contractSha256.digest)]
+    ("intent", ← package.readRecord "intent.json" revision.intentSha256.digest),
+    ("constraints", ← package.readRecord "constraints.json" revision.constraintsSha256.digest),
+    ("contract", ← package.readContract)]
 
 private structure CatalogEntry where
   release : Release
