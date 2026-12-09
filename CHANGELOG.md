@@ -7,6 +7,8 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 
 ## [Unreleased]
 
+## [5.5.0] - 2026-12-09
+
 ### Added
 
 - Finite `Control.Observable` streams with ordered monadic composition, virtual
