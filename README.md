@@ -112,6 +112,8 @@ for the full per-module feature list and module table.
   - `Producer` — pure `do` blocks with `yield`, `yieldAll`, waits, branches and
     finite loops, lowered to serializable cursor steps; `every` repeats a block
     with caller-owned scheduling.
+- **`Control.Observable`** — cold finite streams with monadic composition,
+  virtual-time evaluation and serializable delayed steps.
 - **`Control.Reactive`** — typed reactive graphs, DAGs of observables with
   ReactiveX's names (`Subject`, `map`, `scan`, `combineLatest`, `zip`,
   `debounceTime`, …) and reactive-banana's glitch-free semantics over virtual

@@ -65,6 +65,7 @@ import LinenTest.Linen.Control.Profunctor.RanTest
 import LinenTest.Linen.Control.Profunctor.YonedaTest
 import LinenTest.Linen.Control.ProfunctorTest
 import LinenTest.Linen.Control.ReactiveTest
+import LinenTest.Linen.Control.ObservableTest
 import LinenTest.Linen.Control.Reactive.GraphTest
 import LinenTest.Linen.Control.Reactive.BuilderTest
 import LinenTest.Linen.Control.Reactive.RunTest

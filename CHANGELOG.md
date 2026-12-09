@@ -7,6 +7,11 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 
 ## [Unreleased]
 
+### Added
+
+- Finite `Control.Observable` streams with ordered monadic composition, virtual
+  time, resumable waits and a phase-stable periodic source.
+
 ## [5.4.0] - 2026-12-08
 
 ### Added

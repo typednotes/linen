@@ -166,6 +166,8 @@ the project overview and quick start.
 - `Control.Arrow` / `ArrowChoice` — arrows over a `Category`: `arr`, `first`,
   `second`, `split`, and (over `Sum`) `left`, `right`, `fanin`, with `Fun`
   instances.
+- `Control.Observable` — ordered cold streams with lawful monadic bind,
+   virtual time, serializable delayed steps and phase-stable periodic sources.
 - `Control.Reactive` — typed reactive graphs, `linen`-original: DAGs of
   observables. Split into `Control.Reactive.Graph` (the data: operators `Op`,
   nodes, function table, labels, with the proofs every `Graph` carries —
