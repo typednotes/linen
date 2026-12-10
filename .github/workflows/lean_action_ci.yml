@@ -189,15 +189,15 @@ jobs:
             root := `ConsumerApp
           LAKE
           mkdir -p Consumer
-          # One import per FFI-bearing subsystem, so the link covers every
-          # native object: DuckDB (the sealed library), SQLite (vendored),
-          # libpq, OpenSSL, zlib, and the keychain.
+          # Exercise every native shim and the dynamic dependency on Lake
+          # brought in by Cell's TOML parser.
           cat > Consumer.lean <<'SRC'
           import Linen.Database.DuckDB.FFI.OpenConnect
           import Linen.Database.SQLite
           import Linen.Database.PostgreSQL.LibPQ
           import Linen.Crypto.JOSE.JWS
           import Linen.Crypto.Zlib.FFI
+          import Linen.System.Cell
           import Linen.System.Keychain
           import Linen.Cloud
 

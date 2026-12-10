@@ -20,6 +20,11 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
   and an optional Lake project restored to `source/` on unpack. The previous
   single-variant ZIP layout is no longer accepted.
 
+### Fixed
+
+- Resolve Lake's TOML library in Linux tests and precompiled consumer builds.
+- Link macOS native shims with the build environment's compiler and SDK.
+
 ## [5.6.0] - 2026-12-10
 
 ### Added

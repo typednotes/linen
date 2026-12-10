@@ -391,6 +391,15 @@ copied solely for linen; keep flags required by your own native code. The
 [native development packages](.github/actions/setup-native-deps/action.yml)
 are still required for the modules that use them.
 
+On macOS, make libpq and OpenSSL visible to `pkg-config` in your build
+environment. With Homebrew, set `PKG_CONFIG_PATH` for the keg-only packages as
+shown in the setup action. With a Nix development shell, expose the native
+packages, `pkg-config`, and the shell's SDK-aware C compiler. The native
+shared-library recipes use `CC` when set, or `cc` on `PATH`.
+On Linux, provide the corresponding packages for your distribution and a
+glibc-based host for the bundled DuckDB build. The build discovers the
+libraries through `pkg-config` and the toolchain, without distro-specific paths.
+
 Lake downloads and links DuckDB only when a build reaches a DuckDB import.
 The pinned archive is cached under linen’s own `.lake/duckdb` directory.
 `import Linen` is an umbrella import and still includes DuckDB.

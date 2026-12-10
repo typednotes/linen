@@ -440,7 +440,7 @@ Reproducibility differs by tier: SQLite is fixed in git; DuckDB is
 version-pinned in `lakefile.lean`; libpq, OpenSSL, zlib and libsecret are
 whatever the build machine provides.
 
-Two link-flag rules live in `lakefile.lean` and are worth knowing before
+These link-flag rules live in `lakefile.lean` and are worth knowing before
 changing them:
 
 - **No OpenSSL link flags are emitted, on any platform.** `pkg-config
@@ -457,6 +457,16 @@ changing them:
   in any executable link. `pkgAbsoluteLibs` names each library file outright
   instead; `pkgLinkFlags` (which does pass `-L`) is macOS-only, where the
   keg-only Homebrew directory contains no libc and is safe.
+- **On Linux, LinenCore records its own toolchain RUNPATH.** Cell's TOML
+  parser needs `libLake_shared.so` when Lean loads LinenCore as a shared
+  library. The executable's RUNPATH does not apply to that indirect
+  dependency, so LinenCore uses the active toolchain's shared-library
+  directory. This does not change the link-time library search order.
+- **On macOS, the PostgreSQL, zlib, Keychain and DuckDB shims link with `CC`
+  (or `cc` on `PATH`).** The driver selects the SDK and linker, including in
+  a Nix shell with a wrapped compiler. This keeps the native shims off the
+  Lean toolchain's bundled linker, which may not recognize the active SDK's
+  TAPI stub format.
 
 ### 6.1 Embedded and client-server dependencies
 
