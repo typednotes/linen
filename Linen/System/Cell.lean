@@ -3,9 +3,11 @@ Lean caller binds its wire codecs before calling the already compiled code. -/
 import Linen.Control.Monad.Effect
 import Linen.Crypto.SHA256
 import Linen.Data.Hex
+import Linen.Data.Name
+import Linen.System.Git.Commit
 import Linen.System.Git.Remote
-import Linen.System.GitFn.Worker
 import Linen.System.Worker
+import Linen.System.Worker.Rpc
 import Linen.System.Cell.Version
 import Linen.System.Cell.Archive
 import Linen.System.Cell.Standalone
@@ -53,7 +55,7 @@ structure GitSource where
   /-- Repository URL. -/
   repository : String
   /-- Exact Git commit. -/
-  commit : GitFn.CommitSha
+  commit : Git.CommitSha
   /-- Relative project path, or `.` for the root. -/
   project : String
   /-- Module containing the implementation. -/
@@ -66,7 +68,7 @@ structure GitSource where
 def GitSource.check (repository commit project moduleName declaration : String) :
     Except String GitSource := do
   discard (Git.Repository.parse repository true)
-  let some sha := GitFn.CommitSha.ofString? commit | throw "cell source requires a full Git commit"
+  let some sha := Git.CommitSha.ofString? commit | throw "cell source requires a full Git commit"
   let project := if project.isEmpty then "." else project
   unless project.length ≤ 512 && (project == "." || (project.splitOn "/").all Git.Repository.isSegment) do
     throw "invalid cell project path"
@@ -856,9 +858,9 @@ def Local.call (input : sig.Input) (timeoutMillis : Nat := 30000) :
     Local sig .open_ .open_ (Except String (sig.Output input)) :=
   Owned.use localAccess.property fun state => do
     let id ← state.nextId.modifyGet fun n => (n, n + 1)
-    let request := GitFn.request id (state.codecs.encodeInput input)
+    let request := Worker.Rpc.request id (state.codecs.encodeInput input)
     let line ← IO.ofExcept ((System.Worker.Line.check request).mapError IO.userError)
-    return GitFn.reply id (← state.worker.call line timeoutMillis) >>= state.codecs.decodeOutput input
+    return Worker.Rpc.reply id (← state.worker.call line timeoutMillis) >>= state.codecs.decodeOutput input
 
 private def Verified.checkCodecs (worker : Verified) (codecs : Codecs sig) : IO Unit :=
   unless codecs.contract == worker.manifest.revision.contractSha256 &&
@@ -882,8 +884,8 @@ def Verified.withJsonCall (package : Verified)
     let next ← IO.mkRef 0
     use fun args => do
       let id ← next.modifyGet fun n => (n, n + 1)
-      let line ← IO.ofExcept ((System.Worker.Line.check (GitFn.request id args)).mapError IO.userError)
-      return GitFn.reply id (← worker.call line timeoutMillis)
+      let line ← IO.ofExcept ((System.Worker.Line.check (Worker.Rpc.request id args)).mapError IO.userError)
+      return Worker.Rpc.reply id (← worker.call line timeoutMillis)
 
 /-- Use a scoped dependent call in a host's graph or request handler. The
     worker and codecs are pinned together and the result decoder receives the
@@ -927,14 +929,14 @@ def Verified.callHttp (package : Verified) (url : HttpsBase) (codecs : Codecs si
     (input : sig.Input) : IO (Except String (sig.Output input)) := do
   package.checkCodecs codecs
   let header := wirePin package.pin
-  let request := GitFn.request 0 (header :: codecs.encodeInput input)
+  let request := Worker.Rpc.request 0 (header :: codecs.encodeInput input)
   unless request.utf8ByteSize ≤ 64 * 1024 * 1024 do
     throw (IO.userError "cell request exceeds 64 MiB")
   IO.FS.withTempDir fun dir => do
     let body := dir / "request.json"
     IO.FS.writeFile body request
     let response ← requireUtf8 (← download url "call" (64 * 1024 * 1024) (some body))
-    return (GitFn.reply 0 response) >>= fun j => do
+    return (Worker.Rpc.reply 0 response) >>= fun j => do
       unless (← j.getObjVal? "cell") == header do throw "cell response pin or wire version mismatch"
       codecs.decodeOutput input (← j.getObjVal? "value")
 

@@ -598,6 +598,7 @@ import Linen.Graphics.Netpbm
 import Linen.Graphics.Graphviz
 import Linen.System.Process
 import Linen.System.Worker
+import Linen.System.Worker.Rpc
 import Linen.System.Cell.Version
 import Linen.System.Cell
 import Linen.System.Cell.Project
@@ -605,6 +606,7 @@ import Linen.System.Cell.Standalone
 import Linen.System.Cell.Reactive
 import Linen.System.LakeLog
 import Linen.System.Git.Remote
+import Linen.System.Git.Commit
 import Linen.System.GitFn
 import Linen.System.GitFn.Descriptor
 import Linen.System.GitFn.Policy

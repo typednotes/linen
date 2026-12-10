@@ -723,7 +723,12 @@ shim is retired outright — subsumed by `Std.Time.DateTime.Timestamp.now`.
 - `System.Cell.Version` — SemVer 2.0.0 versions, project-scoped release names,
   and exact or stable caret requirements.
 
-### `System.GitFn` — functions from git, run securely
+### `System.GitFn` — Git function references
+
+A Git function reference identifies a Lean function by repository, exact
+commit, Lake project directory, fully qualified name, and declared Lean type.
+The host can build the referenced function from source. For distribution of
+precompiled code, see [Cell packages](cell-packages.md).
 
 - `System.GitFn.Descriptor` — `GitFn`: a function identified by its
   repository, commit (`CommitSha`, a full SHA by construction), project
@@ -2880,9 +2885,11 @@ the secrets, never their values.
 | `Linen.System.Cell.Cli` | Inspect, verify, pipe, serve and run precompiled cell graphs |
 | `Linen.System.Cell.Version` | Semantic release identities, precedence and version requirements |
 | `Linen.System.Worker` | reusable serialized processes, private bounded/newline-free `Line`, deadlines, bounded UTF-8 replies and scoped calls and retirement |
+| `Linen.System.Worker.Rpc` | positional JSON-RPC `call` framing and reply decoding shared by worker clients |
 | `Linen.System.LakeLog` | `lake build` output → `Diagnostic`s (`parse`, `splitLocation`, `render`, `isSummary`) |
 | `Linen.System.Git.Remote` | `isBranchName`; `Repository.parse` (`Host`, segments, canonical clone URL) |
-| `Linen.System.GitFn` | functions defined by their git location, run securely: re-exports `Descriptor`, `Policy`, `Build`, `Worker` |
+| `Linen.System.Git.Commit` | full lowercase Git SHA-1 and SHA-256 commit identifiers |
+| `Linen.System.GitFn` | Git function references and source-based builds: re-exports `Descriptor`, `Policy`, `Build`, `Worker`, `Reactive` |
 | `Linen.System.GitFn.Descriptor` | `GitFn` (repo, `CommitSha`, project, name, type), validation, JSON, `resolve` |
 | `Linen.System.GitFn.Policy` | secure mode's pre-compilation source check with the host parser: allowlists and forbidden constructs |
 | `Linen.System.GitFn.Build` | fetch at SHA, compile with the host toolchain + selected libraries, semantic check, JSON-RPC stdio/HTTP worker, `vendor` (several functions, one package), `GitFn.definition` |

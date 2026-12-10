@@ -7,11 +7,19 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 
 ## [Unreleased]
 
+## [5.6.0] - 2026-12-10
+
 ### Added
 
 - Inspect Cell signatures as expanded Lean types with terminal syntax colors
   or structured highlight ranges, and export a checked declaration with
   `#cell_signature`.
+
+### Changed
+
+- Cell package APIs no longer import GitFn source-build APIs. Both share the
+  Git commit identifier and positional JSON-RPC helpers; existing GitFn APIs
+  and `.cell` archives remain usable.
 
 ## [5.5.0] - 2026-12-09
 

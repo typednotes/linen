@@ -1,9 +1,50 @@
-# Precompiled Lean cells
+# Cell packages
 
-A cell package distributes a platform-specific native worker alongside its Lean
-contract and compiler attestation. A Lean program compiles against the
-signature and codecs. Its calls use the worker that was compiled when the
-package was built, including after a restart or in a second graph.
+A Cell is a distributable package for a typed Lean executable. A Lean program
+compiles against the signature and codecs. Its calls use a worker that was
+compiled when the package was built, including after a restart or in a
+second graph.
+
+A [Git function reference](modules.md#systemgitfn--git-function-references)
+identifies one Lean definition by its pinned repository and metadata. A Cell
+package is a release artifact with its own contract and precompiled payload.
+Each can be used independently.
+
+## Release archive design
+
+The target format is one ZIP-based `.cell` per release, comparable to a
+Java `.jar` or a Python `.whl`. It contains:
+
+- **Intent:** a natural-language description of what the Cell is meant to do.
+- **System specification:** a Lean type describing the required behavior at
+  the system level.
+- **Cell signature:** the Lean type of the executable entry point, including
+  its input, result, and effects. Consumers can inspect the signature without
+  the implementation sources.
+- **Optional source:** the complete standard Lake project hierarchy, with its
+  toolchain, Lake configuration, and Lean modules in their original relative
+  paths.
+- **Precompiled artifacts:** the executable and any accompanying files for
+  each supported target. A target identifies the OS and architecture and
+  carries the toolchain and ABI information needed for compatibility.
+- **Manifest:** the release version, dependencies, and a mapping from each
+  supported target to its archive members. The manifest binds the intent,
+  both Lean types, each target's artifacts, and any included source by digest.
+
+The compiler signs the manifest to attest that each listed executable was
+built against the packaged Cell signature. A consumer verifies the manifest
+with a trusted compiler key, selects a compatible target, and checks its
+artifact bytes against the signed digests before running it. The attestation
+authenticates the compiler's claim about the build; a signature over the
+manifest does not by itself prove that the Cell fulfills its
+natural-language intent or system specification.
+
+Linen's [current archive format](#exchange-a-signed-package-as-a-cell-file)
+packages one signed runtime variant at a time. It can attach authoring
+records, but does not yet package multiple targets or a complete Lake
+source tree in one archive.
+
+## Current Linen tooling
 
 Linen provides the package format, typed call interface, and a portable runner
 that Lun and other hosts can use. Lun's existing compiler-managed DAGs have a
@@ -86,7 +127,7 @@ input-dependent decoder that checks the output guarantee.
 
 ## Exchange a signed package as a `.cell` file
 
-A `.cell` file is a ZIP archive for one signed runtime
+A `.cell` file in the current format is a ZIP archive for one signed runtime
 variant. It carries `manifest.json`, `manifest.asc`, and `worker`, plus
 `intent.json`, `constraints.json`, and `contract.json` when the signed
 package provides authoring records. Publish a separate `.cell` for each

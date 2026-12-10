@@ -21,8 +21,8 @@
   keep their exact representation — including numbers, which are
   arbitrary-precision decimals. Any JSON-RPC client can call a worker.
 -/
-import Lean.Data.JsonRpc
 import Linen.System.GitFn.Build
+import Linen.System.Worker.Rpc
 import Linen.Network.HTTP.Simple
 
 namespace System.GitFn
@@ -33,20 +33,14 @@ open Lean.JsonRpc (Message)
 -- ── The protocol ────────────────────────────────────────────────────────────
 
 /-- A call: the JSON-RPC request `call`, with the arguments by position. -/
-def request (id : Nat) (args : List Json) : String :=
-  (toJson (Message.request (.num id) "call" (some (.arr args.toArray)))).compress
+abbrev request := Worker.Rpc.request
 
 /-- The end of a stdio session: the notification `exit`. -/
 def exitNotification : String :=
   (toJson (Message.notification "exit" none)).compress
 
 /-- A reply to the request `id`: its result, or the worker's error. -/
-def reply (id : Nat) (s : String) : Except String Json := do
-  let msg : Message ← Json.parse s >>= fromJson?
-  match msg with
-  | .response (.num n) r => if n == id then pure r else throw s!"a reply to another request: {s}"
-  | .responseError _ _ message _ => throw message
-  | _ => throw s!"malformed reply: {s}"
+abbrev reply := Worker.Rpc.reply
 
 /-- Decode a result. -/
 def decodeResult {β : Type} [FromJson β] : Except String Json → Except String β

@@ -2,6 +2,10 @@
 
 ## Portable Lean cells
 
+- [ ] Implement the [release archive design](docs/cell-packages.md#release-archive-design):
+  ship intent, a Lean system specification and a Lean executable signature
+  with signed artifacts for multiple targets, plus an optional complete Lake
+  source tree, in one `.cell`. Preserve support for existing variant archives.
 - [ ] Let Lode export Lun's compiler-attested workers with their semantic
   release names. Exercise the generated addition cell through both typed
   transports.
@@ -14,4 +18,4 @@
   retention with Lun.
 
 The common format and typed worker clients are documented in
-[Precompiled Lean cells](docs/cell-packages.md).
+[Cell packages](docs/cell-packages.md).

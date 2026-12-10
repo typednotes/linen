@@ -23,7 +23,7 @@
          modules:  find Linen -name '*.lean' | wc -l
          theorems: grep -rhE '^theorem ' Linen LinenTest --include='*.lean' | wc -l
          guards:   grep -rhE '^#guard'    Linen LinenTest --include='*.lean' | wc -l -->
-  <strong>814 modules</strong> · <strong>512 compile-time theorems</strong> · <strong>11715 <code>#guard*</code> directives</strong>
+  <strong>825 modules</strong> · <strong>512 compile-time theorems</strong> · <strong>11752 <code>#guard*</code> directives</strong>
 </p>
 
 ## Overview
@@ -295,7 +295,7 @@ for the full per-module feature list and module table.
   killing its whole process group; **`System.LakeLog`** — `lake build`'s
   output as diagnostics; **`System.Git.Remote`** — branch names and
   repository URLs checked before they reach `git` or a hosting API.
-- **`System.Cell`** — signed precompiled Lean cells with semantic releases,
+- **`System.Cell`** — Cell packages: signed precompiled Lean workers with semantic releases,
   dependency locks by target, dependent input and result contracts, and typed local or HTTPS calls.
   Standard codecs map Lean values to positional JSON at the worker boundary.
   Standalone Cells can inspect metadata in their current directory.
@@ -303,11 +303,12 @@ for the full per-module feature list and module table.
   signed variants as `.cell` archives and runs them as JSON pipelines, HTTP
   services, or observable DAGs. `linen cell signature` displays the expanded
   Lean type, with terminal colors or structured highlight ranges.
-  See [Precompiled Lean cells](docs/cell-packages.md).
+  See [Cell packages](docs/cell-packages.md).
 - **`System.Worker`** — bounded, serialized persistent line-protocol processes,
   typed request framing, deadlines, UTF-8 validation and synchronized retirement.
-- **`System.GitFn`** — run a Lean function identified by its git location
-  (repo, commit, project, name, declared type) securely: the remote sources
+- **`System.GitFn`** — Git function references: identify a Lean function by
+  repository, exact commit, Lake project directory, name, and declared type.
+  When building the function, remote sources
   are checked before compilation (plain, kernel-checked Lean only, effects
   only through a monad in the type), compiled with your own toolchain and
   checked again, then vendored into your project and compiled in as ordinary
