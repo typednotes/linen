@@ -11,6 +11,7 @@ import Linen.System.Worker.Rpc
 import Linen.System.Cell.Version
 import Linen.System.Cell.Archive
 import Linen.System.Cell.Standalone
+import Lake.Toml
 
 namespace System.Cell
 
@@ -38,7 +39,7 @@ def Digest.ofBytes (bytes : ByteArray) : IO Digest :=
 
 /-- Domain of a content-addressed cell reference. -/
 inductive RefKind where
-  | intent | policy | contract | codec | build | manifest | artifact | lock
+  | intent | policy | contract | codec | build | manifest | artifact | lock | source | systemSpec | library
 
 /-- A digest named by its use in the cell format. -/
 structure Ref (_kind : RefKind) where
@@ -174,6 +175,26 @@ def BuildInputs.key (inputs : BuildInputs) (runtime : Runtime) : IO (Ref .build)
   return ⟨← Digest.ofBytes record.compress.toUTF8⟩
 
 /-- A compiler attestation for a single native worker executable. -/
+structure NativeLibrary where
+  /-- Version 1 ABI entry point: a Lean `String → IO String` with positional JSON-RPC framing. -/
+  symbol : String
+  /-- Exact Lean compiler revision used to build the archive. -/
+  leanCommit : String
+  /-- Digest of the static library bytes. -/
+  sha256 : Ref .library
+  /-- Length of the static library bytes. -/
+  bytes : Nat
+  deriving DecidableEq, Repr, ToJson, FromJson
+
+private def NativeLibrary.validate (library : NativeLibrary) (limit : Nat) : Except String Unit := do
+  unless library.symbol.startsWith "linen_cell_" && library.symbol.length > 11 &&
+      library.symbol.length ≤ 128 &&
+      library.symbol.all (fun c => c.toNat < 128 && (c.isAlphanum || c == '_')) do
+    throw "invalid Cell native entry point"
+  unless Git.CommitSha.isValid library.leanCommit do throw "invalid Cell native Lean compiler revision"
+  unless 8 < library.bytes && library.bytes ≤ limit do throw "invalid Cell static library size"
+
+/-- A compiler attestation for a native worker and optional in-process library. -/
 structure Manifest where
   private mk ::
   /-- Immutable authoring records. -/
@@ -190,6 +211,12 @@ structure Manifest where
   release : Option Release
   /-- Direct signed dependencies, in name order. -/
   dependencies : List Dependency
+  /-- Digest of the optional complete Lake project attachment. -/
+  sourceSha256 : Option (Ref .source)
+  /-- Digest of the authored Lean system specification. -/
+  systemSpecSha256 : Option (Ref .systemSpec)
+  /-- Optional native static library for this exact target and Lean compiler. -/
+  library : Option NativeLibrary
   deriving DecidableEq, Repr
 
 /-- The format of a compiler-attested single worker. -/
@@ -203,11 +230,15 @@ def maxArtifactBytes : Nat := 128 * 1024 * 1024
 
 private def Manifest.checked (revision : Revision) (buildKey : Ref .build)
     (runtime : Runtime) (artifactSha256 : Ref .artifact) (artifactBytes : Nat)
-    (release : Option Release) (dependencies : List Dependency := []) : Except String Manifest := do
+    (release : Option Release) (dependencies : List Dependency := [])
+    (sourceSha256 : Option (Ref .source) := none)
+    (systemSpecSha256 : Option (Ref .systemSpec) := none)
+    (library : Option NativeLibrary := none) : Except String Manifest := do
   runtime.validate
   unless 0 < artifactBytes && artifactBytes ≤ maxArtifactBytes do throw "invalid cell artifact size"
+  if let some library := library then library.validate maxArtifactBytes
   return ⟨revision, buildKey, runtime, artifactSha256, artifactBytes, release,
-    ← checkDependencies release dependencies⟩
+     ← checkDependencies release dependencies, sourceSha256, systemSpecSha256, library⟩
 
 instance : ToJson Manifest := ⟨fun m => Json.mkObj ([
     ("version", toJson (if m.dependencies.isEmpty then manifestVersion else dependencyManifestVersion)),
@@ -215,7 +246,10 @@ instance : ToJson Manifest := ⟨fun m => Json.mkObj ([
     ("runtime", toJson m.runtime), ("artifactSha256", toJson m.artifactSha256),
     ("artifactBytes", toJson m.artifactBytes)] ++
   (m.release.toList.map fun release => ("release", toJson release)) ++
-  (if m.dependencies.isEmpty then [] else [("dependencies", toJson m.dependencies)]))⟩
+   (if m.dependencies.isEmpty then [] else [("dependencies", toJson m.dependencies)]) ++
+   (m.sourceSha256.toList.map fun digest => ("sourceSha256", toJson digest)) ++
+   (m.systemSpecSha256.toList.map fun digest => ("systemSpecSha256", toJson digest)) ++
+   (m.library.toList.map fun library => ("library", toJson library)))⟩
 
 instance : FromJson Manifest := ⟨fun j => do
   let version ← j.getObjValAs? Nat "version"
@@ -230,7 +264,10 @@ instance : FromJson Manifest := ⟨fun j => do
   let release ← (j.getObjVal? "release").toOption.mapM fromJson?
   Manifest.checked (← j.getObjValAs? Revision "revision") (← j.getObjValAs? (Ref .build) "buildKey")
     (← j.getObjValAs? Runtime "runtime") (← j.getObjValAs? (Ref .artifact) "artifactSha256")
-    (← j.getObjValAs? Nat "artifactBytes") release dependencies⟩
+    (← j.getObjValAs? Nat "artifactBytes") release dependencies
+    (← (j.getObjVal? "sourceSha256").toOption.mapM fromJson?)
+    (← (j.getObjVal? "systemSpecSha256").toOption.mapM fromJson?)
+    (← (j.getObjVal? "library").toOption.mapM fromJson?)⟩
 
 /-- Make a manifest for an already built and checked executable. Only the
 trusted compiler can attest that these are the outputs of those inputs. -/
@@ -249,6 +286,30 @@ def Manifest.withRelease (manifest : Manifest) (release : Release)
     (dependencies : List Dependency := []) : Except String Manifest := do
   let dependencies ← checkDependencies (some release) dependencies
   return { manifest with release := some release, dependencies }
+
+/-- Bind a validated Lake project snapshot before rendering and signing.
+    This attachment changes the manifest pin, but not the native build key. -/
+def Manifest.withSource (manifest : Manifest) (source : SourceTree) : IO Manifest :=
+  return { manifest with sourceSha256 := some ⟨← Digest.ofBytes source.encode⟩ }
+
+/-- Bind the exact UTF-8 text of the system's Lean specification before signing.
+    The producer is responsible for elaborating the type in its build environment. -/
+def Manifest.withSystemSpec (manifest : Manifest) (type : String) : IO Manifest := do
+  unless !type.trimAscii.isEmpty && type.utf8ByteSize ≤ 4 * 1024 * 1024 do
+    throw (IO.userError "Cell system specification must be a nonempty Lean type within 4 MiB")
+  return { manifest with systemSpecSha256 := some ⟨← Digest.ofBytes type.toUTF8⟩ }
+
+private def hasStaticArchiveHeader (bytes : ByteArray) : Bool :=
+  bytes.extract 0 8 == "!<arch>\n".toUTF8
+
+/-- Attest a self-contained (non-thin) static library built for the same
+    target and contract. The producer owns the entry point and ABI audit. -/
+def Manifest.withNativeLibrary (manifest : Manifest) (symbol leanCommit : String)
+    (bytes : ByteArray) : IO Manifest := do
+  unless hasStaticArchiveHeader bytes do throw (IO.userError "expected a regular static .a archive")
+  let library : NativeLibrary := ⟨symbol, leanCommit, ⟨← Digest.ofBytes bytes⟩, bytes.size⟩
+  IO.ofExcept ((library.validate maxArtifactBytes).mapError IO.userError)
+  return { manifest with library := some library }
 
 /-- Return the exact UTF-8 text that a producer can sign with detached OpenPGP. -/
 def Manifest.render (m : Manifest) : String := (toJson m).compress
@@ -363,6 +424,172 @@ private def verifySignature (text : String) (signature : ByteArray) (keyring : F
       30000 (input := some text)
     unless result.ok do throw (IO.userError "cell compiler signature verification failed")
 
+private structure ReleaseVariant where
+  worker : String
+  manifest : Manifest
+
+private structure ReleaseIndex where
+  release : Release
+  variants : Array ReleaseVariant
+
+private structure Variant where
+  manifest : Manifest
+  pin : Ref .manifest
+
+open Lake.Toml in
+private def renderRelease (record : ReleaseIndex) (first : Manifest) : String :=
+  let release := record.release
+  let revision := first.revision
+  let source := revision.source
+  let provenance : Table :=
+    ({} : Table) |>.insert `repository source.repository |>.insert `commit source.commit.hex
+      |>.insert `project source.project |>.insert `module source.moduleName.toString
+      |>.insert `declaration source.declaration.toString
+  let files : Table :=
+    ({} : Table) |>.insert `intent revision.intentSha256.digest.hex
+      |>.insert `constraints revision.constraintsSha256.digest.hex
+      |>.insert `contract revision.contractSha256.digest.hex
+      |>.insertSome `systemSpec (first.systemSpecSha256.map (·.digest.hex))
+      |>.insertSome `source (first.sourceSha256.map (·.digest.hex))
+  let dependencies : Array Table := first.dependencies.toArray.map fun d =>
+    ({} : Table) |>.insert `name d.name.value |>.insert `version (toString d.version)
+      |>.insert `contract d.contract.digest.hex |>.insert `policy d.policy.digest.hex
+      |>.insert `codec d.codec.digest.hex |>.insert `abi d.runtimeAbi |>.insert `audit d.auditVersion
+  let targets : Array Table := record.variants.mapIdx fun ordinal item =>
+    let m := item.manifest
+    let runtime := m.runtime
+    let library := m.library.map fun lib =>
+      ({} : Table) |>.insert `path (Archive.Member.library ordinal).name
+        |>.insert `symbol lib.symbol |>.insert `leanCommit lib.leanCommit
+        |>.insert `sha256 lib.sha256.digest.hex |>.insert `bytes lib.bytes
+    ({} : Table) |>.insert `target runtime.target |>.insert `worker item.worker
+      |>.insert `toolchain runtime.leanToolchain |>.insert `abi runtime.runtimeAbi
+      |>.insert `audit runtime.auditVersion |>.insert `codec runtime.codecSha256.digest.hex
+      |>.insert `build m.buildKey.digest.hex |>.insert `sha256 m.artifactSha256.digest.hex
+      |>.insert `bytes m.artifactBytes |>.insertSome `library library
+  ppTable <| ({} : Table) |>.insert `format (1 : Nat)
+    |>.insert `name release.name.value |>.insert `version (toString release.version)
+    |>.insert `provenance provenance |>.insert `files files
+    |>.insert `dependencies dependencies |>.insert `targets targets
+
+open Lake.Toml in
+private def decodeRelease (table : Table) : EDecodeM (Except String ReleaseIndex) := do
+  let format : Nat ← table.decode `format
+  let name : String ← table.decode `name
+  let version : String ← table.decode `version
+  let provenance : Table ← table.decode `provenance
+  let repository : String ← provenance.decode `repository
+  let commit : String ← provenance.decode `commit
+  let project : String ← provenance.decode `project
+  let moduleName : String ← provenance.decode `module
+  let declaration : String ← provenance.decode `declaration
+  let files : Table ← table.decode `files
+  let intent : String ← files.decode `intent
+  let constraints : String ← files.decode `constraints
+  let contract : String ← files.decode `contract
+  let systemSpec : String ← files.decode `systemSpec
+  let source : Option String ← files.decode? `source
+  let dependencyTables : Array Table ← table.decode `dependencies
+  let targetTables : Array Table ← table.decode `targets
+  let deps ← dependencyTables.mapM fun t => do
+    let name : String ← t.decode `name
+    let version : String ← t.decode `version
+    let contract : String ← t.decode `contract
+    let policy : String ← t.decode `policy
+    let codec : String ← t.decode `codec
+    let abi : String ← t.decode `abi
+    let audit : String ← t.decode `audit
+    return (do
+      return ⟨← ReleaseName.parse name, ← VersionRequirement.parse version, ⟨← Digest.check contract⟩,
+        ⟨← Digest.check policy⟩, ⟨← Digest.check codec⟩, abi, audit⟩ : Except String Dependency)
+  let targets ← targetTables.mapIdxM fun ordinal t => do
+    let worker : String ← t.decode `worker
+    let target : String ← t.decode `target
+    let toolchain : String ← t.decode `toolchain
+    let abi : String ← t.decode `abi
+    let audit : String ← t.decode `audit
+    let codec : String ← t.decode `codec
+    let build : String ← t.decode `build
+    let sha256 : String ← t.decode `sha256
+    let bytes : Nat ← t.decode `bytes
+    let library : Option Table ← t.decode? `library
+    let library ← library.mapM fun lib => do
+      let path : String ← lib.decode `path
+      let symbol : String ← lib.decode `symbol
+      let leanCommit : String ← lib.decode `leanCommit
+      let sha256 : String ← lib.decode `sha256
+      let bytes : Nat ← lib.decode `bytes
+      return (do
+        unless path == (Archive.Member.library ordinal).name do throw "invalid Cell library entry"
+        return ⟨symbol, leanCommit, ⟨← Digest.check sha256⟩, bytes⟩ : Except String NativeLibrary)
+    return fun revision release dependencies source spec => (do
+      let runtime : Runtime := ⟨toolchain, target, abi, audit, ⟨← Digest.check codec⟩⟩
+      let manifest ← Manifest.checked revision ⟨← Digest.check build⟩ runtime
+        ⟨← Digest.check sha256⟩ bytes (some release) dependencies source spec (← library.mapM id)
+      return ⟨worker, manifest⟩ : Except String ReleaseVariant)
+  return do
+    unless format == 1 do throw "unsupported Cell release archive format"
+    let release : Release := ⟨← ReleaseName.parse name, ← Version.parse version⟩
+    let git ← GitSource.check repository commit project moduleName declaration
+    let revision : Revision := ⟨⟨← Digest.check intent⟩, ⟨← Digest.check constraints⟩,
+      ⟨← Digest.check contract⟩, git⟩
+    let dependencies ← deps.toList.mapM id
+    let source ← source.mapM (fun text => (fun hash => ⟨hash⟩) <$> Digest.check text)
+    let spec := some ⟨← Digest.check systemSpec⟩
+    let variants ← targets.mapM fun make => make revision release dependencies source spec
+    return ⟨release, variants⟩
+
+private def parseRelease (text : String) : IO ReleaseIndex := do
+  let table ← (Lake.Toml.loadToml (Lean.Parser.mkInputContext text "manifest.toml")).toIO
+    (fun _ => IO.userError "invalid Cell release TOML")
+  match decodeRelease table #[] with
+  | .ok record _ => IO.ofExcept (record.mapError IO.userError)
+  | .error _ errors =>
+    throw (IO.userError ("invalid Cell release manifest: " ++
+      String.intercalate "; " (errors.toList.map (·.msg))))
+
+private def checkReleaseIndex (record : ReleaseIndex) : IO (Array Variant) := do
+  unless 0 < record.variants.size && record.variants.size ≤ Archive.maxVariants do
+    throw (IO.userError "Cell release archive requires one to eight targets")
+  let mut variants := #[]
+  for item in record.variants do
+    unless item.worker == (Archive.Member.worker variants.size).name do
+      throw (IO.userError "invalid Cell release worker entry")
+    let manifest := item.manifest
+    let target := manifest.runtime.target
+    unless manifest.release == some record.release && manifest.systemSpecSha256.isSome do
+      throw (IO.userError "Cell variant must match the release, target and signed system specification")
+    if variants.any (fun variant => variant.manifest.runtime.target == target) then
+      throw (IO.userError s!"duplicate Cell target: {target}")
+    if let some first := variants[0]? then
+      unless first.manifest.revision == manifest.revision &&
+          first.manifest.dependencies == manifest.dependencies &&
+          first.manifest.sourceSha256 == manifest.sourceSha256 &&
+          first.manifest.systemSpecSha256 == manifest.systemSpecSha256 do
+        throw (IO.userError "Cell variants disagree on the revision, dependencies or shared files")
+    variants := variants.push { manifest, pin := ← manifestPin manifest.render }
+  return variants
+
+private structure OpenArchive where
+  index : Archive.Index
+  text : String
+  signature : ByteArray
+  variants : Array Variant
+
+private def libraryOrdinals (variants : Array Variant) : List Nat :=
+  variants.toList.zipIdx.filterMap fun (variant, ordinal) =>
+    if variant.manifest.library.isSome then some ordinal else none
+
+private def openArchive (path keyring : FilePath) : IO OpenArchive := do
+  let index ← Archive.openIndex path maxArtifactBytes
+  let text ← requireUtf8 (← index.read .manifest (Archive.Member.manifest.limit maxArtifactBytes))
+  let signature ← index.read .signature 65536
+  verifySignature text signature keyring
+  let record ← parseRelease text
+  let variants ← checkReleaseIndex record
+  index.check variants.size (libraryOrdinals variants) (variants.any (·.manifest.sourceSha256.isSome))
+  return ⟨index, text, signature, variants⟩
+
 /-- Authenticated manifest metadata and its source, before fetching a payload. -/
 structure Attested where
   private mk ::
@@ -372,58 +599,97 @@ structure Attested where
   pin : Ref .manifest
   /-- Package location that supplied the manifest and signature. -/
   location : Location
-  private archive : Option Archive.Source
+  private text : String
+  private archive : Option (Archive.Index × Nat)
 
-private def readMember (location : Location) (archive : Option Archive.Source)
-    (file : String) (limit : Nat) : IO ByteArray :=
-  match archive with
-  | some contents => contents.read file limit
-  | none => location.read file limit
+private def Attested.readMember (package : Attested) (member : Archive.Member) (limit : Nat) :
+    IO ByteArray :=
+  match package.archive with
+  | some (index, _) => index.read member limit
+  | none =>
+    let name := match member with
+      | .worker _ => "worker"
+      | .library _ => "libcell.a"
+      | _ => member.name
+    package.location.read name limit
 
-private def attestMembers (pin : Ref .manifest) (keyring : FilePath) (location : Location)
-    (expectedRuntime : Option Runtime) (archive : Option Archive.Source) : IO Attested := do
-  let text ← requireUtf8 (← readMember location archive "manifest.json" 65536)
+private def checkRuntime (manifest : Manifest) (expected : Option Runtime) : IO Unit := do
+  if let some expected := expected then
+    unless manifest.runtime == expected do throw (IO.userError "incompatible cell runtime or codecs")
+
+private def attestDirectory (pin : Ref .manifest) (keyring : FilePath) (location : Location)
+    (expectedRuntime : Option Runtime := none) : IO Attested := do
+  let text ← requireUtf8 (← location.read "manifest.json" 65536)
   unless (← manifestPin text) == pin do throw (IO.userError "cell manifest differs from the selected pin")
   let manifest ← parseManifest text
-  if let some runtime := expectedRuntime then
-    unless manifest.runtime == runtime do throw (IO.userError "incompatible cell runtime or codecs")
-  verifySignature text (← readMember location archive "manifest.asc" 65536) keyring
-  return ⟨manifest, pin, location, archive⟩
+  checkRuntime manifest expectedRuntime
+  verifySignature text (← location.read "manifest.asc" 65536) keyring
+  return ⟨manifest, pin, location, text, none⟩
 
 private def attest (pin : Ref .manifest) (keyring : FilePath) (location : Location)
-    (expectedRuntime : Option Runtime) : IO Attested := do
-  let archive ← match location with
-    | .local path =>
-      if path.extension == some "cell" && (← path.metadata).type != .dir then
-        (fun index => some (.indexed index)) <$> Archive.openIndex path maxArtifactBytes
-      else pure none
-    | .https _ => pure none
-  attestMembers pin keyring location expectedRuntime archive
+    (expectedRuntime : Option Runtime) : IO Attested :=
+  match location with
+    | .local path => do
+      if path.extension == some "cell" && (← path.metadata).type != .dir then do
+        let archive ← openArchive path keyring
+        let some (variant, ordinal) := archive.variants.toList.zipIdx.find? (fun (v, _) => v.pin == pin)
+          | throw (IO.userError "Cell archive has no variant with the selected pin")
+        checkRuntime variant.manifest expectedRuntime
+        return ⟨variant.manifest, pin, location, "", some (archive.index, ordinal)⟩
+      else attestDirectory pin keyring location expectedRuntime
+    | .https _ => attestDirectory pin keyring location expectedRuntime
 
 /-- Inspect an exact signed manifest using a project-authorized keyring.
 Use `openPackage` on the selected variant to verify its worker before execution. -/
 def inspectPackage (pin : Ref .manifest) (keyring : FilePath) (location : Location) : IO Attested :=
   attest pin keyring location none
 
-private def Attested.readRecord (package : Attested) (file : String) (digest : Digest) : IO Json := do
-  let bytes ← readMember package.location package.archive file (4 * 1024 * 1024)
+private def Attested.readRecordBytes (package : Attested) (member : Archive.Member)
+    (digest : Digest) : IO ByteArray := do
+  let bytes ← package.readMember member (member.limit maxArtifactBytes)
   unless (← Digest.ofBytes bytes) == digest do
-    throw (IO.userError s!"cell record {file} does not match the manifest")
+    throw (IO.userError s!"cell record {member.name} does not match the manifest")
+  return bytes
+
+private def Attested.readRecord (package : Attested) (member : Archive.Member) (digest : Digest) :
+    IO Json := do
+  let bytes ← package.readRecordBytes member digest
   IO.ofExcept ((Json.parse (← requireUtf8 bytes)).mapError IO.userError)
 
 /-- Read just the authenticated contract without fetching the other authoring records. -/
 def Attested.readContract (package : Attested) : IO Json :=
-  package.readRecord "contract.json" package.manifest.revision.contractSha256.digest
+  package.readRecord .contract package.manifest.revision.contractSha256.digest
 
 /-- Read fixed authoring records whose bytes are bound by the authenticated manifest.
     The intent record may carry the natural-language intent, source snapshot and docs.
     Older packages without these attachments remain inspectable by manifest. -/
 def Attested.readRecords (package : Attested) : IO Json := do
   let revision := package.manifest.revision
-  return Json.mkObj [
-    ("intent", ← package.readRecord "intent.json" revision.intentSha256.digest),
-    ("constraints", ← package.readRecord "constraints.json" revision.constraintsSha256.digest),
+  let records := [
+    ("intent", ← package.readRecord .intent revision.intentSha256.digest),
+    ("constraints", ← package.readRecord .constraints revision.constraintsSha256.digest),
     ("contract", ← package.readContract)]
+  let spec ← package.manifest.systemSpecSha256.mapM fun digest => do
+    let type ← requireUtf8 (← package.readRecordBytes .systemSpec digest.digest)
+    return ("systemSpec", Json.str type)
+  return Json.mkObj (records ++ spec.toList)
+
+/-- Load and verify the optional Lake project tree. Worker admission never
+    needs to fetch this attachment. -/
+def Attested.readSource (package : Attested) : IO (Option SourceTree) := do
+  let expected := package.manifest.sourceSha256
+  let attachment ← match package.archive, package.location with
+    | some _, _ => expected.mapM fun _ => package.readMember .source SourceTree.maxBytes
+    | none, .local dir => (·.map SourceTree.encode) <$> SourceTree.captureOptional (dir / "source")
+    | none, .https _ => expected.mapM fun _ => package.readMember .source SourceTree.maxBytes
+  match expected, attachment with
+  | none, none => return none
+  | some digest, some bytes =>
+    unless (← Digest.ofBytes bytes) == digest.digest do
+      throw (IO.userError "Cell source does not match the manifest")
+    some <$> IO.ofExcept ((SourceTree.decode bytes).mapError IO.userError)
+  | none, some _ => throw (IO.userError "Cell source is not signed by its manifest")
+  | some _, none => throw (IO.userError "Cell source promised by the manifest is missing")
 
 private structure CatalogEntry where
   release : Release
@@ -622,33 +888,124 @@ def Manifest.makeFromFile (revision : Revision) (inputs : BuildInputs) (runtime 
 /-- Read a checked payload for inspection, regardless of its target. This does not
     grant a handle for execution or admit any dependency closure. -/
 def Attested.readWorker (signed : Attested) : IO ByteArray := do
-  let bytes ← readMember signed.location signed.archive "worker" signed.manifest.artifactBytes
+  let ordinal := (signed.archive.map Prod.snd).getD 0
+  let bytes ← signed.readMember (.worker ordinal) signed.manifest.artifactBytes
   checkArtifact signed.manifest bytes
   return bytes
 
-private def verifyArchive (source : FilePath) (pin : Ref .manifest) (keyring : FilePath)
-    (contents : Archive.Contents) : IO Unit := do
-  let signed ← attestMembers pin keyring (.local source) none (some (.captured contents))
-  discard signed.readWorker
-  if contents.hasRecords then discard signed.readRecords
+private def checkLibrary (library : NativeLibrary) (bytes : ByteArray) : IO Unit := do
+  unless bytes.size == library.bytes && hasStaticArchiveHeader bytes &&
+      (← Digest.ofBytes bytes) == library.sha256.digest do
+    throw (IO.userError "Cell static library does not match the manifest")
 
-/-- Package a signed directory as a `.cell` file. Check the manifest pin,
-    signature, worker digest and any authoring records before publication. -/
-def packArchive (pin : Ref .manifest) (keyring directory destination : FilePath) : IO Unit := do
+/-- Read the selected target's optional signed static library. No code is loaded. -/
+def Attested.readNativeLibrary (signed : Attested) : IO (Option (NativeLibrary × ByteArray)) := do
+  signed.manifest.library.mapM fun library => do
+    let ordinal := (signed.archive.map Prod.snd).getD 0
+    let bytes ← signed.readMember (.library ordinal) library.bytes
+    checkLibrary library bytes
+    return (library, bytes)
+
+private def Attested.sharedFiles (signed : Attested) : IO (List (Archive.Member × ByteArray)) := do
+  let revision := signed.manifest.revision
+  let some spec := signed.manifest.systemSpecSha256
+    | throw (IO.userError "Cell release requires a signed Lean system specification")
+  let records ← ([
+    (.intent, revision.intentSha256.digest, some "intent"),
+    (.constraints, revision.constraintsSha256.digest, none),
+    (.contract, revision.contractSha256.digest, some "signature")
+  ] : List (Archive.Member × Digest × Option String)).mapM fun (member, digest, field) => do
+    let bytes ← signed.readRecordBytes member digest
+    let json ← IO.ofExcept ((Json.parse (← requireUtf8 bytes)).mapError IO.userError)
+    if let some field := field then
+      let value ← IO.ofExcept ((json.getObjValAs? String field).mapError IO.userError)
+      unless !value.trimAscii.isEmpty do
+        throw (IO.userError s!"Cell {member.name} requires nonempty {field}")
+    return (member, bytes)
+  let bytes ← signed.readRecordBytes .systemSpec spec.digest
+  unless !(← requireUtf8 bytes).trimAscii.isEmpty do
+    throw (IO.userError "Cell system specification must be a nonempty Lean type")
+  return records ++ [(.systemSpec, bytes)]
+
+/-- Verify the selected worker and, when provided, its signed authoring files
+    and optional Lake sources. -/
+def Attested.verifyPayload (signed : Attested) : IO Nat := do
+  let worker ← signed.readWorker
+  if signed.manifest.systemSpecSha256.isSome then discard signed.sharedFiles
+  discard signed.readSource
+  discard signed.readNativeLibrary
+  return worker.size
+
+/-- Package one release with one or more distinct signed target variants.
+    The first input directory supplies the common records and optional
+    `source/`. Other variants must attest to the same metadata and sources.
+    The trusted compiler key signs the final archive manifest. -/
+def packArchive (keyring : FilePath) (fingerprint : String) (destination : FilePath)
+    (inputs : List (Ref .manifest × FilePath)) : IO Unit := do
   unless destination.extension == some "cell" do throw (IO.userError "Cell output must end in .cell")
-  let contents ← Archive.capture directory maxArtifactBytes
-  verifyArchive directory pin keyring contents
-  Archive.publish destination fun stage => contents.writeArchive stage maxArtifactBytes
-
-/-- Verify a `.cell` archive and materialize its fixed members in a new
-    directory. The caller supplies the same trust inputs as for inspection. -/
-def unpackArchive (pin : Ref .manifest) (keyring source destination : FilePath) : IO Unit := do
-  let contents ← (← Archive.openIndex source maxArtifactBytes).snapshot
-  verifyArchive source pin keyring contents
+  unless inputs.length ≤ Archive.maxVariants do throw (IO.userError "too many Cell targets")
+  let packages ← inputs.mapM fun (pin, path) => attestDirectory pin keyring (.local path)
+  let first :: _ := packages | throw (IO.userError "provide at least one signed Cell variant")
+  let some release := first.manifest.release | throw (IO.userError "Cell archive requires a named release")
+  unless packages.all (fun package => package.text == package.manifest.render) do
+    throw (IO.userError "Cell archive inputs must use the exact canonical Manifest.render bytes")
+  let variants := packages.toArray.mapIdx fun i p =>
+    {worker := (Archive.Member.worker i).name, manifest := p.manifest}
+  let record : ReleaseIndex := {release, variants}
+  let checked ← checkReleaseIndex record
+  let text := renderRelease record first.manifest
+  unless text.utf8ByteSize ≤ Archive.Member.manifest.limit maxArtifactBytes do
+    throw (IO.userError "Cell release manifest exceeds 4 MiB")
+  let common ← first.sharedFiles
+  let tree ← first.readSource
+  let signature ← signText text fingerprint
+  verifySignature text signature.toUTF8 keyring
   Archive.publish destination fun stage => do
     let directory := stage / "package"
     IO.FS.createDir directory
-    contents.writeFiles directory
+    IO.FS.createDir (directory / "workers")
+    let libraries := libraryOrdinals checked
+    unless libraries.isEmpty do IO.FS.createDir (directory / "lib")
+    for (member, bytes) in common do IO.FS.writeBinFile (directory / member.name) bytes
+    if let some tree := tree then
+      IO.FS.writeBinFile (directory / Archive.Member.source.name) tree.encode
+    for (package, ordinal) in packages.zipIdx do
+      IO.FS.writeBinFile (directory / (Archive.Member.worker ordinal).name) (← package.readWorker)
+      if let some (_, bytes) ← package.readNativeLibrary then
+        IO.FS.writeBinFile (directory / (Archive.Member.library ordinal).name) bytes
+    IO.FS.writeFile (directory / Archive.Member.manifest.name) text
+    IO.FS.writeFile (directory / Archive.Member.signature.name) signature
+    Archive.write stage directory packages.length libraries tree.isSome
+
+/-- Verify every artifact in the pinned release archive and unpack the
+    shared records, worker files and optional Lake project in a new directory. -/
+def unpackArchive (pin : Ref .manifest) (keyring source destination : FilePath) : IO Unit := do
+  let archive ← openArchive source keyring
+  let some (variant, ordinal) := archive.variants.toList.zipIdx.find? (fun (v, _) => v.pin == pin)
+    | throw (IO.userError "Cell archive has no variant with the selected pin")
+  let selected : Attested := ⟨variant.manifest, pin, .local source, "",
+    some (archive.index, ordinal)⟩
+  let common ← selected.sharedFiles
+  let tree ← selected.readSource
+  Archive.publish destination fun stage => do
+    let directory := stage / "package"
+    IO.FS.createDir directory
+    IO.FS.createDir (directory / "workers")
+    unless (libraryOrdinals archive.variants).isEmpty do IO.FS.createDir (directory / "lib")
+    IO.FS.writeFile (directory / Archive.Member.manifest.name) archive.text
+    IO.FS.writeBinFile (directory / Archive.Member.signature.name) archive.signature
+    for (member, bytes) in common do IO.FS.writeBinFile (directory / member.name) bytes
+    for (variant, ordinal) in archive.variants.toList.zipIdx do
+      let member := Archive.Member.worker ordinal
+      let bytes ← archive.index.read member variant.manifest.artifactBytes
+      checkArtifact variant.manifest bytes
+      IO.FS.writeBinFile (directory / member.name) bytes
+      if let some library := variant.manifest.library then
+        let member := Archive.Member.library ordinal
+        let bytes ← archive.index.read member library.bytes
+        checkLibrary library bytes
+        IO.FS.writeBinFile (directory / member.name) bytes
+    if let some tree := tree then tree.writeFiles (directory / "source")
     return directory
 
 private def loadWorker (signed : Attested) : IO Verified := do
@@ -905,6 +1262,21 @@ def Verified.runLocal (package : Verified) (codecs : Codecs sig) (action : Local
   package.withWorker fun worker =>
     Owned.run localAccess.property
       (do return ⟨worker, codecs, ← IO.mkRef 0⟩) (fun _ => pure ()) action
+
+/-- An admitted worker already checked against a specific Lean signature's codecs. -/
+structure Loaded (sig : Signature) where
+  private mk ::
+  private package : Verified
+  private codecs : Codecs sig
+
+/-- Check the signature and codec identities before handing out a typed worker. -/
+def Verified.bind (package : Verified) (codecs : Codecs sig) : IO (Loaded sig) := do
+  package.checkCodecs codecs
+  return ⟨package, codecs⟩
+
+/-- Run a scoped typed call program on the worker retained at admission. -/
+def Loaded.run (loaded : Loaded sig) (action : Local sig .open_ post α) : IO α :=
+  loaded.package.runLocal loaded.codecs action
 
 /-- Version of the pinned remote worker envelope. -/
 def wireVersion : Nat := 1

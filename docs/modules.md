@@ -719,7 +719,9 @@ shim is retired outright — subsumed by `Std.Time.DateTime.Timestamp.now`.
 - `System.Cell` — dependent semantic contracts, versioned compiler attestations
   and typed local or HTTPS calls to previously compiled Lean workers. Authenticated catalogs resolve
   releases and transitive dependencies to exact manifest pins. See [cell packages](cell-packages.md).
-- `System.Cell.Archive` — bounded, indexed ZIP transport for one signed Cell variant.
+- `System.Cell.Archive` — bounded, indexed ZIP transport for a signed multi-target Cell release.
+- `System.Cell.SourceTree` — capture and restore an optional bounded Lake project snapshot.
+- `System.Cell.Native` — verified static-library preparation and typed in-process calls.
 - `System.Cell.Version` — SemVer 2.0.0 versions, project-scoped release names,
   and exact or stable caret requirements.
 
@@ -2878,7 +2880,9 @@ the secrets, never their values.
 | `Linen.CDP` | the package aggregator: `CDP.Domains` + `CDP.Runtime` |
 | `Linen.System.Process` | commands with a deadline and an abort flag, the process group killed; `runBytes`, `Result.describe`, `hermeticGit` |
 | `Linen.System.Cell` | Signed native cell packages, input-indexed codecs and precompiled worker calls |
-| `Linen.System.Cell.Archive` | Bounded, indexed ZIP transport for signed Cell variants |
+| `Linen.System.Cell.Archive` | Bounded, indexed ZIP transport for signed TOML releases |
+| `Linen.System.Cell.SourceTree` | Capture, validate, and restore an optional Lake project |
+| `Linen.System.Cell.Native` | Prepare a checked static library and bind it to a typed Lean interface |
 | `Linen.System.Cell.Project` | Plan a standard standalone Lean cell project and JSON-RPC worker |
 | `Linen.System.Cell.Run` | Pinned worker selection and JSON-RPC invocation |
 | `Linen.System.Cell.Reactive` | Scoped precompiled worker placements in observable DAGs |

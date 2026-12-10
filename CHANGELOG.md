@@ -7,6 +7,19 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 
 ## [Unreleased]
 
+### Added
+
+- Run a Cell once with `linen cell exec`, load it with checked Lean codecs
+  using `PackageRef.openTyped`, or use `linen cell link` to statically link
+  its authenticated native library into a Lean executable.
+
+### Changed
+
+- A `.cell` now represents an entire release: one signed `manifest.toml`,
+  required intent and Lean specifications, workers for one or more targets,
+  and an optional Lake project restored to `source/` on unpack. The previous
+  single-variant ZIP layout is no longer accepted.
+
 ## [5.6.0] - 2026-12-10
 
 ### Added

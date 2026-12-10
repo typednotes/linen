@@ -603,6 +603,9 @@ import LinenTest.Linen.System.ProcessTest
 import LinenTest.Linen.System.WorkerTest
 import LinenTest.Linen.System.Worker.RpcTest
 import LinenTest.Linen.System.Cell.VersionTest
+import LinenTest.Linen.System.Cell.ArchiveTest
+import LinenTest.Linen.System.Cell.SourceTreeTest
+import LinenTest.Linen.System.Cell.NativeTest
 import LinenTest.Linen.System.CellTest
 import LinenTest.Linen.System.Cell.ProjectTest
 import LinenTest.Linen.Control.Monad.Effect.GranularTest

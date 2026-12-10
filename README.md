@@ -23,7 +23,7 @@
          modules:  find Linen -name '*.lean' | wc -l
          theorems: grep -rhE '^theorem ' Linen LinenTest --include='*.lean' | wc -l
          guards:   grep -rhE '^#guard'    Linen LinenTest --include='*.lean' | wc -l -->
-  <strong>825 modules</strong> · <strong>512 compile-time theorems</strong> · <strong>11752 <code>#guard*</code> directives</strong>
+  <strong>827 modules</strong> · <strong>512 compile-time theorems</strong> · <strong>11764 <code>#guard*</code> directives</strong>
 </p>
 
 ## Overview
@@ -299,8 +299,10 @@ for the full per-module feature list and module table.
   dependency locks by target, dependent input and result contracts, and typed local or HTTPS calls.
   Standard codecs map Lean values to positional JSON at the worker boundary.
   Standalone Cells can inspect metadata in their current directory.
-  `System.Cell.Project` scaffolds standalone workers. `linen cell` packages
-  signed variants as `.cell` archives and runs them as JSON pipelines, HTTP
+  `System.Cell.Project` scaffolds standalone workers. A signed `.cell` release
+  packages multiple target workers, a TOML manifest, Lean specifications,
+  an optional Lake project, and optional in-process static libraries.
+  `linen cell` runs workers as JSON pipelines, HTTP
   services, or observable DAGs. `linen cell signature` displays the expanded
   Lean type, with terminal colors or structured highlight ranges.
   See [Cell packages](docs/cell-packages.md).

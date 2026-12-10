@@ -600,6 +600,9 @@ import Linen.System.Process
 import Linen.System.Worker
 import Linen.System.Worker.Rpc
 import Linen.System.Cell.Version
+import Linen.System.Cell.Archive
+import Linen.System.Cell.SourceTree
+import Linen.System.Cell.Native
 import Linen.System.Cell
 import Linen.System.Cell.Project
 import Linen.System.Cell.Standalone

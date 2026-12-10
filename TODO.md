@@ -2,10 +2,10 @@
 
 ## Portable Lean cells
 
-- [ ] Implement the [release archive design](docs/cell-packages.md#release-archive-design):
-  ship intent, a Lean system specification and a Lean executable signature
-  with signed artifacts for multiple targets, plus an optional complete Lake
-  source tree, in one `.cell`. Preserve support for existing variant archives.
+- [ ] Evaluate packaging multiple artifacts for the same target by ABI version,
+  including native libraries built for different Lean compiler revisions.
+  If needed, make the signed manifest map each target and ABI version to its
+  artifact, and test that loading and linking require an exact compatible ABI.
 - [ ] Let Lode export Lun's compiler-attested workers with their semantic
   release names. Exercise the generated addition cell through both typed
   transports.

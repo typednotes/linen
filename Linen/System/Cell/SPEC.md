@@ -109,14 +109,19 @@
   instances for ordinary results, while `withArguments` accepts an
   input-indexed result decoder. The boundary rejects the wrong arity
   before decoding any typed argument.
-- **S16. Archive transport.** A `.cell` contains the three fixed signed variant
-  members and either all or none of the authoring records. The ZIP reader
-  checks for unique flat names and bounds each selected member. It reads
-  entries individually and never extracts archive paths to disk. Packing and
-  unpacking verify the selected pin, compiler signature, worker digest and
-  available records before publishing staged output. Inspection and execution
-  use the same admission checks as a directory. Executing a worker uses only
-  bytes already verified against the signed manifest.
+- **S16. Release archive.** A `.cell` uses one ZIP layout, with signed
+  `manifest.toml` format 1, common intent, constraints, executable signature,
+  and Lean system specification, and one to eight distinct targets. All
+  variants agree on release, revision, dependencies and shared digests.
+  The manifest maps targets to `workers/<ordinal>`, records their exact
+  runtime profiles and digests, and reconstructs the canonical variant
+  manifest pins used by callers and dependency locks. Packing checks those
+  pins and compiler signatures on its inputs and signs the entire release.
+  The reader checks the central directory against the signed member list,
+  reads bounded members by exact name, and never extracts ZIP paths.
+  Unpacking verifies every variant and shared attachment before publishing
+  the staged output. Execution verifies the selected variant's payload
+  without reading other workers or source.
 - **S17. Expanded signature view.** The checker unfolds exposed project
   definitions in a declaration type and preserves library dependencies,
   dependent binders and effect rows. It refuses project names lacking an
@@ -124,4 +129,27 @@
   and signature record, interprets only plain type syntax in the trusted
   library environment, and never starts the worker. A local compiled
   declaration can supply the definitions absent from a package record.
-  Plain text and highlighted UTF-8 byte ranges describe the same Lean type.
+   Plain text and highlighted UTF-8 byte ranges describe the same Lean type.
+- **S18. Optional Lake source.** The compiler binds a deterministic archive
+  member (`source.bundle`) by SHA-256. It stores sorted project-relative paths
+  and exact regular-file bytes, including the root Lake configuration and
+  `lean-toolchain`. Snapshots omit `.git` and `.lake`; links and special files
+  are rejected. The attachment is limited to 64 MiB with a 1 MiB index and
+  at most 4,096 entries. Unpacking checks the digest and path structure and
+  writes to a new `source/` in private staging. It neither evaluates Lake
+  configuration nor compiles or runs source and does not restore file modes.
+- **S19. In-process linking.** A target may also attest an ordinary static
+  archive (`lib/<ordinal>.a`), its unique entry symbol and exact Lean
+  compiler revision. Verification checks the archive signature, variant pin,
+  expected target and runtime, contract, compiler revision, and native
+  artifact digest before emitting Lake inputs. The generated Lean binding
+  checks the contract and codec identities by a proof at compile time or in
+  `IO` for dynamically assembled codecs. The ABI exchanges bounded
+  positional JSON-RPC strings; the caller decodes the result at the actual
+  input. The producer owns native initialization, link dependencies and
+  the ABI contract; the host trusts the library to run in its process.
+- **S20. Typed runtime loading.** `PackageRef.openTyped` authenticates a
+  selected host worker and checks the caller's contract and codec identities
+  before returning `Loaded sig`. No worker starts until the caller runs a
+  scoped `Local sig` program. Altering the archive after admission cannot
+  change the retained executable bytes.

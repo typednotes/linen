@@ -868,6 +868,9 @@ lean_exe «gitfn-remote» where
 lean_lib CellFixture where
   roots := #[`Integration.CellContract]
 
+lean_lib CellNativeFixture where
+  roots := #[`Integration.CellNativeWorker]
+
 lean_exe «cell-integration» where
   root := `Integration.Cell
   needs := #[linenffi]
