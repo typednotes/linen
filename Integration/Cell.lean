@@ -1,5 +1,6 @@
 /- Compiler attestation fixture and Lean consumer, built against the contract alone. -/
 import Integration.CellContract
+import Linen.System.Cell.Run
 
 open System.Cell
 open Integration.CellContract
@@ -42,7 +43,9 @@ private def publish (dir worker : System.FilePath) (fingerprint : String) : IO U
   IO.FS.writeFile (dir / "manifest.asc") signature
   IO.println (← manifestPin text).digest.hex
 
-private def publishUnary (dir worker : System.FilePath) (fingerprint version : String) : IO Unit := do
+private def publishUnary (dir worker : System.FilePath) (fingerprint version : String)
+    (target : Option String := none) (project : Option System.FilePath := none)
+    (withDependency : Bool := false) (library : Option System.FilePath := none) : IO Unit := do
   let source ← io (GitSource.check "https://github.com/typednotes/linen"
     (String.ofList (List.replicate 40 'a')) "." "Integration.CellUnary" "main")
   let intent := (Lean.Json.mkObj [("intent", "Increment a natural number."),
@@ -54,17 +57,44 @@ private def publishUnary (dir worker : System.FilePath) (fingerprint version : S
   let revision : Revision := {
     source, intentSha256 := ⟨← hash intent⟩, constraintsSha256 := ⟨← hash policy⟩,
     contractSha256 := ⟨← hash contract⟩ }
-  let profile := { (← runtime) with codecSha256 := ⟨← hash "one positional JSON natural"⟩ }
+  let host ← runtime
+  let profile := { host with
+    target := target.getD host.target
+    codecSha256 := ⟨← hash "one positional JSON natural"⟩ }
   let artifact ← System.Process.readBounded (← IO.FS.Handle.mk worker .read) maxArtifactBytes
   let inputs := { (← fixtureInputs) with sourceSha256 := ← hash (include_str "CellUnary.lean") }
   let manifest ← Manifest.make revision inputs profile artifact
-  let release : Release := ⟨← io (ReleaseName.parse "math.increment"), ← io (Version.parse version)⟩
-  let manifest ← io (manifest.withRelease release)
+  let name ← io (ReleaseName.parse (if withDependency then "math.dependent" else "math.increment"))
+  let release : Release := ⟨name, ← io (Version.parse version)⟩
+  let dependencies ← if withDependency then do
+    pure [{ name := ← io (ReleaseName.parse "math.increment")
+            version := ← io (VersionRequirement.parse "^1.0.0")
+            contract := revision.contractSha256
+            policy := revision.constraintsSha256
+            codec := profile.codecSha256
+            runtimeAbi := profile.runtimeAbi
+            auditVersion := profile.auditVersion }]
+  else pure []
+  let manifest ← io (manifest.withRelease release dependencies)
+  let spec := "(input : Nat) → { output : Nat // output = input + 1 }\n"
+  let manifest ← manifest.withSystemSpec spec
   IO.FS.createDirAll dir
+  let manifest ← if let some project := project then do
+    let tree ← SourceTree.capture project
+    tree.writeFiles (dir / "source")
+    manifest.withSource tree
+  else pure manifest
+  let manifest ← if let some library := library then do
+    let bytes ← System.Process.readBounded (← IO.FS.Handle.mk library .read) maxArtifactBytes
+    let manifest ← manifest.withNativeLibrary "linen_cell_fixture_increment" Lean.githash bytes
+    IO.FS.writeBinFile (dir / "libcell.a") bytes
+    pure manifest
+  else pure manifest
   IO.FS.writeBinFile (dir / "worker") artifact
   IO.FS.writeFile (dir / "intent.json") intent
   IO.FS.writeFile (dir / "constraints.json") policy
   IO.FS.writeFile (dir / "contract.json") contract
+  IO.FS.writeFile (dir / "system-spec.lean") spec
   IO.FS.writeFile (dir / "manifest.json") manifest.render
   IO.FS.writeFile (dir / "manifest.asc") (← manifest.sign fingerprint)
   IO.println (← manifestPin manifest.render).digest.hex
@@ -238,6 +268,13 @@ def main (args : List String) : IO Unit := do
   | [] => IO.println "Usage: cell-integration publish|verify|catalog|dependencies|local|https"
   | ["publish", dir, worker, key] => publish ⟨dir⟩ ⟨worker⟩ key
   | ["publish-unary", dir, worker, key, version] => publishUnary ⟨dir⟩ ⟨worker⟩ key version
+  | ["publish-unary", dir, worker, key, version, target, project] =>
+    publishUnary ⟨dir⟩ ⟨worker⟩ key version
+      (if target == "-" then none else some target) (some ⟨project⟩)
+  | ["publish-dependent-unary", dir, worker, key] =>
+    publishUnary ⟨dir⟩ ⟨worker⟩ key "1.0.0" (withDependency := true)
+  | ["publish-linkable-unary", dir, worker, key, version, project, library] =>
+    publishUnary ⟨dir⟩ ⟨worker⟩ key version (project := some ⟨project⟩) (library := some ⟨library⟩)
   | ["verify", dir, key] =>
     let dir : System.FilePath := ⟨dir⟩
     Manifest.verifyFiles (dir / "manifest.json") (dir / "worker")

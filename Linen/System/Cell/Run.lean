@@ -19,7 +19,7 @@ structure PackageRef where
 def PackageRef.packageLocation (p : PackageRef) : Except String Location := do
   if p.location.startsWith "https://" then return .https (← HttpsBase.check p.location)
   if p.location.isEmpty || p.location.contains '\x00' || (p.location.splitOn "://").length > 1 then
-    throw "expected a package directory or HTTPS URL"
+    throw "expected a .cell file, package directory, or HTTPS URL"
   return .local ⟨p.location⟩
 
 /-- Admit this package for a host runtime. A package for a different target is inspectable only. -/
@@ -28,6 +28,13 @@ def PackageRef.openLocal (p : PackageRef) (keyring : FilePath) : IO Verified := 
     throw (IO.userError s!"expected worker target {System.Platform.target}, got {p.runtime.target}")
   openPackage {pin := p.pin, runtime := p.runtime, keyring}
     (← IO.ofExcept (p.packageLocation.mapError IO.userError))
+
+/-- Load an exact worker, including from `.cell`, and check the Lean contract
+    and codec IDs before any worker process is started. -/
+def PackageRef.openTyped (p : PackageRef) (keyring : FilePath) (codecs : Codecs sig) :
+    IO (Loaded sig) := do
+  let package ← p.openLocal keyring
+  package.bind codecs
 
 /-- A scoped positional JSON function backed by a verified worker. -/
 abbrev JsonCall := List Json → IO (Except String Json)

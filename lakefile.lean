@@ -1,17 +1,10 @@
 import Lake
 open System Lake DSL
 
--- ── libpq discovery (cross-platform, no hardcoded machine paths) ──
--- libpq (the PostgreSQL client library) is found differently per platform:
---   • compile flags: resolved dynamically via `pkg-config --cflags libpq`,
---     run inside the `postgres.o` build action below — this picks up the
---     keg-only Homebrew include on macOS and `/usr/include` on Linux.
---   • link flags: Lake evaluates `moreLinkArgs` purely (no IO), so we can't
---     call pkg-config there. On Linux the Ubuntu GitHub runner installs
---     `libpq-dev`, which puts libpq on the default search path, so `-lpq`
---     alone resolves. On macOS libpq is keg-only, so we add the Homebrew
---     prefixes (`-L`); a non-existent one is just a warning, so listing both
---     the Apple-Silicon and Intel locations is safe.
+-- ── Native dependency discovery ──
+-- The shim targets get include and link flags from the environment's
+-- pkg-config. On Linux, name libraries directly so their directories
+-- cannot take precedence over the Lean toolchain's C runtime.
 
 /-- Run `pkg-config <args>` and return its stdout split into individual flags.
     Returns `#[]` when pkg-config (or the queried package) is unavailable —
@@ -85,41 +78,9 @@ def pkgAbsoluteLibs (pkg : String) : IO (Array String) := do
       out := out.push tok
   return out
 
-/-- On macOS, `libz` ships only as a versioned dylib in `/usr/lib`
-    (`libz.1.dylib`, no unversioned `libz.dylib` symlink) plus a linkable
-    `.tbd` stub inside the Xcode/Command Line Tools SDK — so `-lz` only
-    resolves with `-L<sdk>/usr/lib` pointing at that stub. `pkg-config
-    --variable=libdir zlib` reports plain `/usr/lib`, which lacks the stub,
-    so `zlib`'s link flags need this extra directory alongside the ones
-    `pkgLinkFlags` already returns. On Linux this returns `#[]` (there is no
-    `xcrun`), and `pkgLinkFlags`'s ordinary `-lz` resolution is sufficient. -/
-def macSdkLibArgs : IO (Array String) := do
-  try
-    let out ← IO.Process.output { cmd := "xcrun", args := #["--show-sdk-path"] }
-    if out.exitCode != 0 then
-      return #[]
-    return #["-L" ++ out.stdout.trimAscii.copy ++ "/usr/lib"]
-  catch _ =>
-    return #[]
-
-/-- On macOS, resolve the active SDK's framework search path via `xcrun` and
-    return `-F<sdk>/System/Library/Frameworks -isysroot <sdk> -L<sdk>/usr/lib`,
-    so `-framework Security`/`-framework CoreFoundation` (`keychain.o`'s link
-    flags) resolve against Lean's bundled `ld.lld`, which — unlike a
-    system-provided `cc`/`ld` — has no default framework search path baked
-    in. Returns `#[]` (a harmless no-op) if `xcrun` is unavailable, e.g. on
-    Linux/Windows, where these flags are never used anyway. -/
-def macSdkFrameworkArgs : IO (Array String) := do
-  try
-    let out ← IO.Process.output { cmd := "xcrun", args := #["--show-sdk-path"] }
-    if out.exitCode != 0 then
-      return #[]
-    let sdk := out.stdout.trimAscii.copy
-    if sdk.isEmpty then
-      return #[]
-    return #["-F", sdk ++ "/System/Library/Frameworks", "-isysroot", sdk, "-L", sdk ++ "/usr/lib"]
-  catch _ =>
-    return #[]
+/-- Select an SDK-aware C driver for native links on macOS. -/
+private def macNativeLinker : BaseIO String := do
+  return (← IO.getEnv "CC").getD "cc"
 
 -- ── DuckDB discovery (downloaded pinned prebuilt archive, no pkg-config) ──
 -- DuckDB ships no `.pc` file and has no small single-file amalgamation to
@@ -507,7 +468,7 @@ set LINEN_ALLOW_UNSEALED_DUCKDB=1.\n\
   Background: docs/linking.md section 4, and leanprover/lean4#15112."
 
 package linen where
-  version := v!"5.5.0"
+  version := v!"6.0.0"
   -- `lake test` builds `LinenTest`, whose `#guard`s run as it elaborates.
   testDriver := "LinenTest"
 
@@ -579,10 +540,9 @@ private def buildFFIBridge (pkg : Package) (name : String) (obj : Job FilePath)
   if Platform.isWindows then
     buildLeanSharedLib name out #[obj] #[] (traceArgs := args)
   else if Platform.isOSX then
-    let cc ← getLeanCc
     buildSharedLib name out #[obj] #[]
       (traceArgs := #["-Wl,-install_name," ++ out.toString, "-Wl,-undefined,dynamic_lookup"] ++ args)
-      (linker := cc.toString)
+      (linker := ← macNativeLinker)
   else
     buildSharedLib name out #[obj] #[]
       (traceArgs := #["-Wl,-soname," ++ out.toString] ++ args) (linker := "leanc")
@@ -590,17 +550,20 @@ private def buildFFIBridge (pkg : Package) (name : String) (obj : Job FilePath)
 /-- Build the PostgreSQL shim and link to the discovered libpq. -/
 target postgresNative pkg : Dynlib := do
   let args ← if Platform.isOSX then pkgLinkFlags "libpq" else pkgAbsoluteLibs "libpq"
-  buildFFIBridge pkg "linen_postgres" (← postgres.o.fetch) ((← macSdkLibArgs) ++ args)
+  buildFFIBridge pkg "linen_postgres" (← postgres.o.fetch) args
 
 /-- Build the zlib shim and link to the system zlib (SDK stub on macOS). -/
 target zlibNative pkg : Dynlib := do
-  let args ← if Platform.isOSX then pkgLinkFlags "zlib" else pkgAbsoluteLibs "zlib"
-  buildFFIBridge pkg "linen_zlib" (← zlib.o.fetch) ((← macSdkLibArgs) ++ args)
+  let args ← if Platform.isOSX then do
+      let flags ← pkgLinkFlags "zlib"
+      pure (if flags.isEmpty then #["-lz"] else flags)
+    else pkgAbsoluteLibs "zlib"
+  buildFFIBridge pkg "linen_zlib" (← zlib.o.fetch) args
 
 /-- Build the Keychain shim and link to the platform credential store. -/
 target keychainNative pkg : Dynlib := do
   let args ← if Platform.isOSX then
-      macSdkFrameworkArgs.map (· ++ #["-framework", "Security", "-framework", "CoreFoundation"])
+      pure #["-framework", "Security", "-framework", "CoreFoundation"]
     else if Platform.isWindows then pure #["-ladvapi32", "-lcredui"]
     else pkgAbsoluteLibs "libsecret-1"
   buildFFIBridge pkg "linen_keychain" (← keychain.o.fetch) args
@@ -748,11 +711,10 @@ target duckdbNative pkg : Dynlib := do
     let identity := if Platform.isOSX then
       #["-Wl,-install_name," ++ out.toString, "-Wl,-undefined,dynamic_lookup"]
     else #["-Wl,-soname," ++ out.toString]
-    let linker ← getLeanCc
+    let linker ← if Platform.isOSX then macNativeLinker else toString <$> getLeanCc
     buildSharedLib name out #[obj.zipWith (fun path _ => path) libJob] #[]
-      (traceArgs := identity ++ (← macSdkLibArgs) ++
-        #[lib.toString, "-Wl,-rpath," ++ config.libDir.toString])
-      (linker := linker.toString)
+      (traceArgs := identity ++ #[lib.toString, "-Wl,-rpath," ++ config.libDir.toString])
+      (linker := linker)
 
 /-- Bundle the FFI object(s) into a static lib that Lake links automatically. -/
 extern_lib linenffi pkg := do
@@ -783,8 +745,15 @@ lean_lib LinenCore where
     `Linen.System.FilePath.+, `Linen.System.Git.+, `Linen.System.GitFn.*,
     .one `Linen.System.IO, .one `Linen.System.LakeLog, `Linen.System.Log.+,
     `Linen.System.Posix.+, .one `Linen.System.Process, .one `Linen.System.TimeManager,
-    .one `Linen.System.Worker, `Linen.System.Cell.*, `Linen.Text.+, `Linen.Time.+, `Linen.Web.+]
+    `Linen.System.Worker.*, `Linen.System.Cell.*, `Linen.Text.+, `Linen.Time.+, `Linen.Web.+]
   needs := #[linenffi]
+  -- Cell uses Lake's TOML parser. On Linux, Lean loads native libraries
+  -- before plugins, and bin/lean's RUNPATH does not apply to dependencies of
+  -- those libraries. Give LinenCore and its module dynlibs their own RUNPATH.
+  moreLinkArgs := run_io do
+    if !Platform.isLinux then return #[]
+    let sysroot ← Lean.findSysroot ((← IO.getEnv "LEAN").getD "lean")
+    return #["-Xlinker", "-rpath", "-Xlinker", (leanSharedLibDir sysroot).toString]
   -- Keep ordinary imports cheap; callers can opt into precompilation when
   -- they use `#eval` on imported FFI bindings.
   precompileModules := false
@@ -867,6 +836,9 @@ lean_exe «gitfn-remote» where
 -- The consumer imports just the contract. Both transports use the separate worker.
 lean_lib CellFixture where
   roots := #[`Integration.CellContract]
+
+lean_lib CellNativeFixture where
+  roots := #[`Integration.CellNativeWorker]
 
 lean_exe «cell-integration» where
   root := `Integration.Cell

@@ -23,7 +23,7 @@
          modules:  find Linen -name '*.lean' | wc -l
          theorems: grep -rhE '^theorem ' Linen LinenTest --include='*.lean' | wc -l
          guards:   grep -rhE '^#guard'    Linen LinenTest --include='*.lean' | wc -l -->
-  <strong>814 modules</strong> · <strong>512 compile-time theorems</strong> · <strong>11715 <code>#guard*</code> directives</strong>
+  <strong>827 modules</strong> · <strong>512 compile-time theorems</strong> · <strong>11764 <code>#guard*</code> directives</strong>
 </p>
 
 ## Overview
@@ -295,19 +295,22 @@ for the full per-module feature list and module table.
   killing its whole process group; **`System.LakeLog`** — `lake build`'s
   output as diagnostics; **`System.Git.Remote`** — branch names and
   repository URLs checked before they reach `git` or a hosting API.
-- **`System.Cell`** — signed precompiled Lean cells with semantic releases,
+- **`System.Cell`** — Cell packages: signed precompiled Lean workers with semantic releases,
   dependency locks by target, dependent input and result contracts, and typed local or HTTPS calls.
   Standard codecs map Lean values to positional JSON at the worker boundary.
   Standalone Cells can inspect metadata in their current directory.
-  `System.Cell.Project` scaffolds standalone workers. `linen cell` packages
-  signed variants as `.cell` archives and runs them as JSON pipelines, HTTP
+  `System.Cell.Project` scaffolds standalone workers. A signed `.cell` release
+  packages multiple target workers, a TOML manifest, Lean specifications,
+  an optional Lake project, and optional in-process static libraries.
+  `linen cell` runs workers as JSON pipelines, HTTP
   services, or observable DAGs. `linen cell signature` displays the expanded
   Lean type, with terminal colors or structured highlight ranges.
-  See [Precompiled Lean cells](docs/cell-packages.md).
+  See [Cell packages](docs/cell-packages.md).
 - **`System.Worker`** — bounded, serialized persistent line-protocol processes,
   typed request framing, deadlines, UTF-8 validation and synchronized retirement.
-- **`System.GitFn`** — run a Lean function identified by its git location
-  (repo, commit, project, name, declared type) securely: the remote sources
+- **`System.GitFn`** — Git function references: identify a Lean function by
+  repository, exact commit, Lake project directory, name, and declared type.
+  When building the function, remote sources
   are checked before compilation (plain, kernel-checked Lean only, effects
   only through a monad in the type), compiled with your own toolchain and
   checked again, then vendored into your project and compiled in as ordinary
@@ -387,6 +390,15 @@ DuckDB, or the other linen shims. On an upgrade from 1.x, remove arguments
 copied solely for linen; keep flags required by your own native code. The
 [native development packages](.github/actions/setup-native-deps/action.yml)
 are still required for the modules that use them.
+
+On macOS, make libpq and OpenSSL visible to `pkg-config` in your build
+environment. With Homebrew, set `PKG_CONFIG_PATH` for the keg-only packages as
+shown in the setup action. With a Nix development shell, expose the native
+packages, `pkg-config`, and the shell's SDK-aware C compiler. The native
+shared-library recipes use `CC` when set, or `cc` on `PATH`.
+On Linux, provide the corresponding packages for your distribution and a
+glibc-based host for the bundled DuckDB build. The build discovers the
+libraries through `pkg-config` and the toolchain, without distro-specific paths.
 
 Lake downloads and links DuckDB only when a build reaches a DuckDB import.
 The pinned archive is cached under linen’s own `.lake/duckdb` directory.

@@ -21,6 +21,7 @@
 -/
 import Lean.Data.Json
 import Linen.Data.Name
+import Linen.System.Git.Commit
 
 namespace System.GitFn
 
@@ -28,26 +29,17 @@ open Lean (Json ToJson FromJson)
 
 -- ── Commits ─────────────────────────────────────────────────────────────────
 
-/-- A full commit SHA: 40 (SHA-1) or 64 (SHA-256) lowercase hexadecimal
-    digits. The constructor is private: a `CommitSha` is always valid. -/
-structure CommitSha where
-  private mk ::
-  /-- The hexadecimal digits. -/
-  hex : String
-  deriving Repr, DecidableEq, Hashable
+/-- The full Git commit SHA used in a `GitFn` descriptor. -/
+abbrev CommitSha := Git.CommitSha
+
+/-- The hexadecimal digits of a descriptor's commit SHA. -/
+abbrev CommitSha.hex (sha : CommitSha) : String := Git.CommitSha.hex sha
 
 /-- Whether `s` is a full lowercase hexadecimal commit SHA. -/
-def CommitSha.isValid (s : String) : Bool :=
-  (s.length == 40 || s.length == 64) && s.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+abbrev CommitSha.isValid := Git.CommitSha.isValid
 
 /-- A commit SHA, if `s` is one. -/
-def CommitSha.ofString? (s : String) : Option CommitSha :=
-  if CommitSha.isValid s then some ⟨s⟩ else none
-
-instance : ToString CommitSha := ⟨CommitSha.hex⟩
-
-/-- The all-zero SHA: well formed, naming no commit. -/
-instance : Inhabited CommitSha := ⟨⟨String.ofList (List.replicate 40 '0')⟩⟩
+abbrev CommitSha.ofString? := Git.CommitSha.ofString?
 
 -- ── Descriptors ─────────────────────────────────────────────────────────────
 

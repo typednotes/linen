@@ -1,6 +1,6 @@
 /- Linen owns the reusable source layout and JSON-RPC wrapper for standalone cells. -/
 import Lean.Data.Json
-import Linen.System.GitFn.Descriptor
+import Linen.System.Git.Commit
 
 namespace System.Cell.Project
 
@@ -9,13 +9,13 @@ open Lean (Json)
 /-- The selected Lean toolchain and exact Linen revision for a new project. -/
 structure Config where
   toolchain : String
-  linenRevision : GitFn.CommitSha
+  linenRevision : Git.CommitSha
 
 /-- Parse operator-selected inputs before rendering a project. -/
 def Config.check (toolchain revision : String) : Except String Config := do
   if toolchain.isEmpty || toolchain.any (fun (c : Char) => c.toNat ≤ 32 || 127 ≤ c.toNat) then
     throw "expected a Lean toolchain name on one line"
-  match GitFn.CommitSha.ofString? revision with
+  match Git.CommitSha.ofString? revision with
   | some linenRevision => return {toolchain, linenRevision}
   | none => throw "expected a full Linen Git commit"
 

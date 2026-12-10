@@ -2,6 +2,10 @@
 
 ## Portable Lean cells
 
+- [ ] Evaluate packaging multiple artifacts for the same target by ABI version,
+  including native libraries built for different Lean compiler revisions.
+  If needed, make the signed manifest map each target and ABI version to its
+  artifact, and test that loading and linking require an exact compatible ABI.
 - [ ] Let Lode export Lun's compiler-attested workers with their semantic
   release names. Exercise the generated addition cell through both typed
   transports.
@@ -14,4 +18,4 @@
   retention with Lun.
 
 The common format and typed worker clients are documented in
-[Precompiled Lean cells](docs/cell-packages.md).
+[Cell packages](docs/cell-packages.md).

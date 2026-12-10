@@ -7,11 +7,31 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 
 ## [Unreleased]
 
+## [6.0.0] - 2026-12-10
+
 ### Added
 
+- Run a Cell once with `linen cell exec`, load it with checked Lean codecs
+  using `PackageRef.openTyped`, or use `linen cell link` to statically link
+  its authenticated native library into a Lean executable.
 - Inspect Cell signatures as expanded Lean types with terminal syntax colors
   or structured highlight ranges, and export a checked declaration with
   `#cell_signature`.
+
+### Changed
+
+- A `.cell` now represents an entire release: one signed `manifest.toml`,
+  required intent and Lean specifications, workers for one or more targets,
+  and an optional Lake project restored to `source/` on unpack. The previous
+  single-variant ZIP layout is no longer accepted.
+- Cell package APIs no longer import GitFn source-build APIs. Both share the
+  Git commit identifier and positional JSON-RPC helpers. GitFn APIs remain
+  available from their own module.
+
+### Fixed
+
+- Resolve Lake's TOML library in Linux tests and precompiled consumer builds.
+- Link macOS native shims with the build environment's compiler and SDK.
 
 ## [5.5.0] - 2026-12-09
 

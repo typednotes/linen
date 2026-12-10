@@ -1,6 +1,7 @@
 /- Linen's operator CLI for inspecting and running precompiled cells. -/
 import Linen.System.Cell.Reactive
 import Linen.System.Cell.Signature
+import Linen.System.Cell.Native
 import Std.Http
 
 namespace System.Cell.Cli
@@ -95,14 +96,18 @@ private def serve (p : Verified) (port : UInt16) : IO Unit :=
 
 private def usage : String :=
   "Usage: linen cell COMMAND\n\n" ++
-  "  pack KEYRING SELECTION.json OUT.cell  Verify and archive a signed directory package\n" ++
+  "  pack KEYRING FINGERPRINT OUT.cell SELECTION.json [...]\n" ++
+  "                                          Verify and sign one release archive for all selected targets\n" ++
   "  unpack KEYRING SELECTION.json NEW_DIR Verify and unpack a signed .cell archive\n" ++
+  "  link KEYRING SELECTION.json CONTRACT_SHA256 NEW_DIR\n" ++
+  "                                          Prepare a verified Lean native library and binding\n" ++
   "  inspect KEYRING SELECTION.json [...]   Print authenticated manifests for any target\n" ++
-  "  verify KEYRING SELECTION.json [...]    Verify the compiled payload for each selected target\n" ++
+  "  verify KEYRING SELECTION.json [...]    Verify the compiled payload and any attached Lake project\n" ++
   "  records KEYRING SELECTION.json         Read authenticated intent, constraints and contract\n" ++
   "  signature KEYRING SELECTION.json [--json] [--checked-source]\n" ++
   "                                          Print an expanded Lean type without running the Cell\n" ++
   "  run KEYRING SELECTION.json             Pipe one JSON value per line into a unary cell\n" ++
+  "  exec KEYRING SELECTION.json '[ARGS]'   Run once with a positional JSON array\n" ++
   "  args KEYRING SELECTION.json            Pipe a positional JSON array per line\n" ++
   "  rpc KEYRING SELECTION.json             Exchange newline-delimited JSON-RPC call messages\n" ++
   "  serve KEYRING SELECTION.json [PORT]    Serve /invoke and pinned /call on loopback (default 8080)\n" ++
@@ -121,6 +126,25 @@ private def signatureHelp : String :=
   "Run under lake env. Terminal colors respect NO_COLOR.\n" ++
   "Example: lake env linen cell signature trust.gpg increment.json --json\n"
 
+private def packHelp : String :=
+  "Usage: linen cell pack KEYRING FINGERPRINT OUT.cell SELECTION.json [...]\n\n" ++
+  "Package one release from one to eight local compiler output directories.\n" ++
+  "The first directory supplies the shared records and optional source/ tree.\n" ++
+  "The fingerprint selects the compiler key that signs manifest.toml.\n" ++
+  "Example: linen cell pack trust.gpg \"$COMPILER_FINGERPRINT\" inc.cell arm64.json amd64.json\n"
+
+private def linkHelp : String :=
+  "Usage: linen cell link KEYRING SELECTION.json CONTRACT_SHA256 NEW_DIR\n\n" ++
+  "Verify the selected target's signed static library, exact host target,\n" ++
+  "Lean compiler revision and expected Lean contract digest. Write Binding.lean\n" ++
+  "and libcell.a for Lake to link into a Lean executable.\n" ++
+  "Example: linen cell link trust.gpg inc.json \"$INC_CONTRACT_SHA256\" Linked\n"
+
+private def execHelp : String :=
+  "Usage: linen cell exec KEYRING SELECTION.json '[ARGS]'\n\n" ++
+  "Execute one positional JSON call with the selected, verified worker.\n" ++
+  "Example: linen cell exec trust.gpg inc.json '[41]'\n"
+
 private def operator (keyring : String) (selection : String) : IO Verified := do
   let p : PackageRef ← readConfig selection
   p.openLocal ⟨keyring⟩
@@ -129,19 +153,27 @@ private def inspect (keyring : String) (selection : String) : IO Attested := do
   let p : PackageRef ← readConfig selection
   inspectPackage p.pin ⟨keyring⟩ (← get p.packageLocation)
 
-private def archiveCommand (packing : Bool) (keyring selection output : String) : IO Unit := do
+private def archiveInput (selection : String) : IO (Ref .manifest × FilePath) := do
   let package : PackageRef ← readConfig selection
   let .local path ← get package.packageLocation | throw (IO.userError "use a local package path")
-  if packing then packArchive package.pin ⟨keyring⟩ path ⟨output⟩
-  else unpackArchive package.pin ⟨keyring⟩ path ⟨output⟩
+  return (package.pin, path)
 
 /-- The standalone cell subcommands keep stdout exclusively for response data. -/
 def main (args : List String) : IO UInt32 := do
   try
     match args with
     | [] | ["-h"] | ["--help"] => IO.print usage
-    | ["pack", keyring, selection, output] => archiveCommand true keyring selection output
-    | ["unpack", keyring, selection, output] => archiveCommand false keyring selection output
+    | ["pack", "--help"] | ["pack", "-h"] => IO.print packHelp
+    | ["link", "--help"] | ["link", "-h"] => IO.print linkHelp
+    | ["exec", "--help"] | ["exec", "-h"] => IO.print execHelp
+    | "pack" :: keyring :: fingerprint :: output :: first :: rest =>
+      packArchive ⟨keyring⟩ fingerprint ⟨output⟩ (← (first :: rest).mapM archiveInput)
+    | ["unpack", keyring, selection, output] =>
+      let (pin, path) ← archiveInput selection
+      unpackArchive pin ⟨keyring⟩ path ⟨output⟩
+    | ["link", keyring, selection, contract, output] =>
+      let package : PackageRef ← readConfig selection
+      Native.prepare package ⟨keyring⟩ ⟨← get (Digest.check contract)⟩ ⟨output⟩
     | "inspect" :: keyring :: first :: rest =>
       let variants ← (first :: rest).mapM fun selection => do
         let p ← inspect keyring selection
@@ -150,9 +182,9 @@ def main (args : List String) : IO UInt32 := do
     | "verify" :: keyring :: first :: rest =>
       let verified ← (first :: rest).mapM fun selection => do
         let p ← inspect keyring selection
-        let bytes ← p.readWorker
+        let bytes ← p.verifyPayload
         return Json.mkObj [("pin", toJson p.pin), ("target", toJson p.manifest.runtime.target),
-          ("bytes", toJson bytes.size)]
+          ("bytes", toJson bytes)]
       IO.println (toJson verified).compress
     | ["records", keyring, selection] =>
       IO.println (← (← inspect keyring selection).readRecords).compress
@@ -164,6 +196,10 @@ def main (args : List String) : IO UInt32 := do
       if flags.contains "--json" then IO.println (toJson document).compress
       else IO.println (document.terminal (← System.Console.Ansi.wanted))
     | ["serve", keyring, selection] => serve (← operator keyring selection) 8080
+    | ["exec", keyring, selection, args] =>
+      let values ← get (Json.parse args >>= (·.getArr?))
+      (← operator keyring selection).withJsonCall fun call => do
+        IO.println (← get (← call values.toList)).compress
     | [mode, keyring, selection] =>
       let mode ← get (match mode with
         | "run" => .ok StreamMode.value | "args" => .ok .args | "rpc" => .ok .rpc

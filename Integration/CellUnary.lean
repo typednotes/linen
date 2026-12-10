@@ -1,15 +1,12 @@
 /- A precompiled Nat → Nat worker for the CLI and graph example. -/
-import Linen.System.Cell.Run
+import Integration.CellNativeWorker
 
-open Lean (toJson fromJson?)
+open Lean (toJson)
 open System.Cell
 
 /-- Increment a natural number over the positional JSON-RPC protocol. -/
 def main : IO Unit := do
-  let call : JsonCall := fun args => pure do
-    let [value] := args | throw "expected one natural number"
-    let input : Nat ← fromJson? value
-    return toJson (input + 1)
+  let call := Integration.CellNativeWorker.increment
   let input ← IO.getStdin
   let output ← IO.getStdout
   repeat

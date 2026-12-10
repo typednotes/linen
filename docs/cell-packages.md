@@ -1,9 +1,43 @@
-# Precompiled Lean cells
+# Cell packages
 
-A cell package distributes a platform-specific native worker alongside its Lean
-contract and compiler attestation. A Lean program compiles against the
-signature and codecs. Its calls use the worker that was compiled when the
-package was built, including after a restart or in a second graph.
+A Cell is a distributable package for a typed Lean executable. A Lean program
+compiles against the signature and codecs. Its calls use a worker that was
+compiled when the package was built, including after a restart or in a
+second graph.
+
+A [Git function reference](modules.md#systemgitfn--git-function-references)
+identifies one Lean definition by its pinned repository and metadata. A Cell
+package is a release artifact with its own contract and precompiled payload.
+Each can be used independently.
+
+## Release archive
+
+The format is one ZIP-based `.cell` per release, comparable to a
+Java `.jar` or a Python `.whl`. It contains:
+
+- **Intent:** a natural-language description of what the Cell is meant to do.
+- **System specification:** a Lean type describing the required behavior at
+  the system level.
+- **Cell signature:** the Lean type of the executable entry point, including
+  its input, result, and effects. Consumers can inspect the signature without
+  the implementation sources.
+- **Optional source:** the complete standard Lake project hierarchy, with its
+  toolchain, Lake configuration, and Lean modules in their original relative
+  paths.
+- **Precompiled artifacts:** a worker executable and, when available, a
+  static library for each target. A target identifies the OS and architecture
+  and carries the toolchain and ABI information needed for compatibility.
+- **Manifest (`manifest.toml`):** the release version, dependencies, and a mapping from each
+  supported target to its archive members. The manifest binds the intent,
+  both Lean types, each target's artifacts, and any included source by digest.
+
+The compiler signs the manifest to attest that each listed executable was
+built against the packaged Cell signature. A consumer verifies the manifest
+with a trusted compiler key, selects a compatible target, and checks its
+artifact bytes against the signed digests before running it. The attestation
+authenticates the compiler's claim about the build; a signature over the
+manifest does not by itself prove that the Cell fulfills its
+natural-language intent or system specification.
 
 Linen provides the package format, typed call interface, and a portable runner
 that Lun and other hosts can use. Lun's existing compiler-managed DAGs have a
@@ -86,30 +120,53 @@ input-dependent decoder that checks the output guarantee.
 
 ## Exchange a signed package as a `.cell` file
 
-A `.cell` file is a ZIP archive for one signed runtime
-variant. It carries `manifest.json`, `manifest.asc`, and `worker`, plus
-`intent.json`, `constraints.json`, and `contract.json` when the signed
-package provides authoring records. Publish a separate `.cell` for each
-architecture. The signed manifest's release, dependencies, and pin are
-identical in the directory and archive representations.
+A `.cell` contains `manifest.toml`, its detached OpenPGP signature
+`manifest.asc`, `intent.json`, `constraints.json`, `contract.json`,
+`system-spec.lean`, and the compiled workers listed in `[[targets]]`.
+The optional `source.bundle` holds the Lake project files. Each target has
+one worker. All targets must agree on the release, authoring files, source
+revision, and dependencies.
 
-Use a trusted compiler keyring and a [selection](#inspect-or-run-an-existing-cell)
-that points to the signed package directory. The packer verifies the pin,
-signature, worker digest and available records before creating the archive.
+Linen 6 requires this layout. To migrate a Linen 5.x `.cell`, repackage from
+the original compiler outputs with a signed system specification and use the
+new variant pins in selections and dependency locks.
+
+To package a release, prepare one [selection](#inspect-or-run-an-existing-cell)
+per target pointing to a compiler output directory. In each directory, save
+the exact bytes produced by `Manifest.render` in `manifest.json` and sign them
+with `Manifest.sign`. Bind the Lean type text from `system-spec.lean` using
+`Manifest.withSystemSpec` before signing. `intent.json` must have a nonempty
+`intent` string and `contract.json` must have a nonempty `signature` string.
+The first directory supplies the common records and source, if any.
+
+To attach source, use `SourceTree.capture` on a Lake project and
+`Manifest.withSource` on each target manifest before signing. Use
+`SourceTree.writeFiles` to place the snapshot under `source/` in the first
+directory. It includes `lean-toolchain`, the Lake configuration, modules,
+and other regular project files. It omits `.git` and `.lake`, rejects
+links and special files, and preserves file bytes and paths. Empty directories
+and filesystem permissions are not preserved. Pinned dependencies remain
+Lake dependencies; include any local dependency files needed by the project
+within the selected tree.
+
+Use the compiler fingerprint and a trusted keyring. The packer checks each
+target's signed compiler output and signs the combined TOML manifest.
 
 ```sh
-linen cell pack trust.gpg increment.json increment.cell
+linen cell pack trust.gpg "$COMPILER_FINGERPRINT" increment.cell increment-arm64.json increment-x86_64.json
 unzip -l increment.cell
 ```
 
-In a copy of `increment.json`, set `location` to `increment.cell` and keep
+In a copy of either input selection, set `location` to `increment.cell` and keep
 the pin and runtime. Use that selection for `inspect`, `verify`, `records`,
 `run`, `rpc`, `serve`, or a reactive graph placement. Use `unpack` to
-materialize a verified directory for other consumers. Create outputs in an
-existing parent using a new name. Linen uses `zip` and `unzip` and accepts
-bounded members with fixed names. The ZIP index lets the tools read individual
-members without inflating the worker for metadata inspection. Inspect a file
-without unpacking the rest with `unzip -p increment.cell manifest.json`.
+materialize all verified workers and records and restore the Lake project
+under `source/` when present. The unpacked directory is for inspecting the
+release files and working with the source; select the `.cell` itself to run
+a worker. Create outputs in an existing parent using a new name.
+Metadata inspection reads the ZIP index and signed manifest without loading
+workers or sources. To read the TOML directly, use
+`unzip -p increment.cell manifest.toml`.
 
 ```sh
 linen cell verify trust.gpg increment-archive.json
@@ -157,9 +214,9 @@ the name instead of presenting a different type.
    ceiling, builds the worker, and uses `Manifest.make` and `Manifest.sign`.
    Supply digests of the actual admitted sources, generated wrapper,
    dependency closure and link inputs. Save the resulting worker and its
-   detached signature beside the rendered manifest as `worker`,
-   `manifest.asc` and `manifest.json`. Publish the manifest after its
-   payload is durable.
+   detached signature beside the rendered compiler manifest as `worker`,
+   `manifest.asc` and `manifest.json`. For distribution, pack the resulting
+   targets into the signed `.cell`.
 3. Lun or another Lean caller selects an exact manifest pin and compatible
    runtime profile from its own configuration or checked graph.
    `openPackage` verifies the signed record and payload bytes from a local
@@ -302,20 +359,21 @@ and are opened through the locked closure.
 ABI, audit version, and codec digest. Always select the pin and keyring using
 trusted configuration.
 
-- `linen cell inspect trust.gpg arm64.json x86_64.json` shows signed manifests
+- `linen cell inspect trust.gpg arm64.json x86_64.json` shows signed variant manifests
   including pinned source coordinates, version, dependencies, worker size and
-  hash, and compiler and runtime identities. `verify` checks the payload
-  for each selected target without executing it.
+  hash, and compiler and runtime identities. `verify` checks the worker
+  for each selected target and any signed shared files without executing them.
 - `linen cell records trust.gpg increment.json` reads `intent.json`,
   `contract.json` and `constraints.json`, checking each exact byte digest
-  against the signed manifest. Put the natural-language intent, source
-  snapshot and documentation in the intent record, and the top-level Lean
-  signature in the contract record. Existing packages can still be inspected
-  by manifest if the producer did not attach these records.
+  against the signed manifest, along with `system-spec.lean` when present.
+  Put the natural-language intent and documentation in the intent record,
+  and the top-level Lean signature in the contract record.
 - `run` reads one JSON value per line as the sole positional argument and
   writes one bare JSON result per line. `args` accepts an array of positional
   arguments. `rpc` accepts and responds to JSON-RPC `call` messages. Decoding
   and effect interpretation belong to the admitted worker.
+- `linen cell exec trust.gpg increment-archive.json '[41]'` runs one call and
+  prints `42`.
 
 For two signed unary cells with compatible JSON codecs, a pipe can pass each
 result straight into the next worker. To generate the two signed increment
@@ -336,6 +394,69 @@ result. `POST /call` accepts the pinned JSON-RPC envelope used by
 `curl -fsS -H 'Content-Type: application/json' --data '[41]' http://127.0.0.1:8080/invoke`
 returns `42`. A remote deployment can terminate TLS and provide access
 control in front of this loopback service.
+
+## Load a Cell from Lean at runtime
+
+Import `Linen.System.Cell.Run`. Given a `PackageRef` selecting an exact
+manifest pin from a `.cell`, and the caller's `Codecs sig`, `openTyped`
+authenticates the archive, checks the host target and runtime, verifies the
+worker bytes, and checks the contract and codec identities. It returns a
+`Loaded sig` without starting a worker. For example:
+
+```lean
+def callCell (selection : System.Cell.PackageRef) (keyring : System.FilePath)
+    (codecs : System.Cell.Codecs sig) (input : sig.Input) :
+    IO (Except String (sig.Output input)) := do
+  let cell ← selection.openTyped keyring codecs
+  cell.run (System.Cell.Local.call input)
+```
+
+`Loaded.run` can scope multiple calls to one worker. The dependent result is
+decoded against the original input. Use an admitted dependency lock for
+graphs with separately selected Cell dependencies.
+
+## Link a Cell into a Lean executable
+
+A compiler that supports in-process calls provides an ordinary static
+archive (`libcell.a`) with a uniquely named `linen_cell_…` entry point. Its
+Lean calling convention is `String → IO String`; the string is a positional
+JSON-RPC request or response. The compiler can wrap its `Codecs.handler`
+using `System.Cell.Native.endpoint`. It initializes the compiled Lean
+module, provides the native link inputs, and uses `Manifest.withNativeLibrary`
+before signing. See the [Lean fixture](../Integration/CellNativeWorker.lean)
+and [initialization shim](../Integration/cell_native.c) for a working producer.
+
+Keep the expected contract SHA-256 with the consumer's independently
+defined codecs. To prepare the selected host target's authenticated static
+library and binding:
+
+```sh
+lake env linen cell link trust.gpg increment-archive.json "$CONTRACT_SHA256" Linked
+```
+
+Add the resulting library and binding to the consumer's `lakefile.lean`:
+
+```lean
+input_file incrementNative where
+  path := "Linked/libcell.a"
+
+lean_lib Linked where
+  roots := #[`Linked.Binding]
+  moreLinkObjs := #[`@/incrementNative]
+```
+
+Import `Linked.Binding` from the consumer. Use
+`CellLink.linen_cell_increment.link codecs` (substituting the actual
+exported symbol) for a `Native.Linked sig` with a Lean proof that the
+contract and codec IDs match. Its `.call input` returns the typed result.
+For codecs assembled at runtime, `CellLink.linen_cell_increment.bind`
+performs the same identity check in `IO`.
+
+The generated binding checks the target and exact Lean compiler revision
+during compilation. The static archive is linked into the executable:
+the call runs in the current process and the `.cell` is no longer needed.
+Only link libraries from a compiler trusted to run code in the consumer's
+process. Targets without a static library are still usable as workers.
 
 ## Load precompiled cells into a reactive DAG
 
@@ -369,6 +490,8 @@ executable contains the addition implementation. The test signs that worker
 with a disposable key and reuses it across two local scopes and a loopback TLS
 server. It exercises signed release selection, dependency backtracking and
 lock replay, and checks refusal of altered versions, payloads, signatures,
-manifest pins and runtime ABIs. It needs
+manifest pins and runtime ABIs. The portable check also links and executes
+a signed native library in a separate Lake consumer and round-trips a Lake
+source project. The tests need
 `gpg`, `gpgv`, `curl` and `openssl`. See the
 [format and execution contract](../Linen/System/Cell/SPEC.md).
