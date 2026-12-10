@@ -127,6 +127,10 @@ The optional `source.bundle` holds the Lake project files. Each target has
 one worker. All targets must agree on the release, authoring files, source
 revision, and dependencies.
 
+Linen 6 requires this layout. To migrate a Linen 5.x `.cell`, repackage from
+the original compiler outputs with a signed system specification and use the
+new variant pins in selections and dependency locks.
+
 To package a release, prepare one [selection](#inspect-or-run-an-existing-cell)
 per target pointing to a compiler output directory. In each directory, save
 the exact bytes produced by `Manifest.render` in `manifest.json` and sign them
