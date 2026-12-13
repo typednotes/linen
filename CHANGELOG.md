@@ -18,6 +18,10 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 - Serve bounded binary calls over HTTP keep-alive or framed stdio IPC. Follow
   a signed scheduled Cell from the CLI or subscribe to JSON events over HTTP.
 
+### Fixed
+
+- Socket readiness checks work with file descriptors beyond `FD_SETSIZE`.
+
 ## [6.0.0] - 2026-12-10
 
 ### Added

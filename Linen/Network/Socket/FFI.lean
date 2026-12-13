@@ -263,7 +263,7 @@ opaque socketPeekNB (sock : @& RawSocket) (maxlen : USize) : IO RecvOutcome
 @[extern "linen_socket_get_fd"]
 opaque socketGetFd (sock : @& RawSocket) : IO Nat
 
--- ── Socket readiness polling (select) ──
+-- ── Socket readiness polling ──
 
 /-- Poll a socket for readiness using select().
     Thin wrapper around the POSIX select() syscall.

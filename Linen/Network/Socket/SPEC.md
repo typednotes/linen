@@ -30,3 +30,6 @@
   Use it for streams when both outcomes are terminal for the application.
   `SocketM.recv` keeps the scope available for applications that need
   different recovery or write after a peer half-close.
+- **S7. Readiness.** Polling accepts any valid socket descriptor allowed by
+  the OS, including descriptors outside `fd_set`'s range. An idle listener
+  times out; a closed or invalid descriptor reports an error.
