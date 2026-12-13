@@ -1,4 +1,4 @@
-# Finite observables
+# Observables and scheduled sources
 
 - **S1. Composition.** `Control.Observable B` describes an ordered finite stream
   of `B` occurrences and relative waits. `pure` emits once. `flatMap` subscribes
@@ -14,3 +14,10 @@
   source with an absolute deadline and stable phase. A late call emits the
   current tick only and skips missed ticks. `Occurrence A` represents a fresh
   value or a quiet port in one scheduler turn.
+- **S4. Indefinite subscriptions.** `Step B S` describes one turn of a
+  scheduled source: ordered emissions, state, and a required wake-up time.
+  `Cursor.start` and `Cursor.resume state` are distinct even when the state
+  serializes as null. `periodicTurn` starts without emitting, preserves the
+  original phase, emits at most one tick per due call, skips missed ticks,
+  and does not emit on an early poll. `Step.mapM` can sample those emissions
+  with effects while preserving the continuation and deadline.

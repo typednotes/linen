@@ -167,7 +167,8 @@ the project overview and quick start.
   `second`, `split`, and (over `Sum`) `left`, `right`, `fanin`, with `Fun`
   instances.
 - `Control.Observable` — ordered cold streams with lawful monadic bind,
-   virtual time, serializable delayed steps and phase-stable periodic sources.
+    virtual time and serializable delayed steps. Scheduled sources return
+    one finite turn and can preserve their phase indefinitely.
 - `Control.Reactive` — typed reactive graphs, `linen`-original: DAGs of
   observables. Split into `Control.Reactive.Graph` (the data: operators `Op`,
   nodes, function table, labels, with the proofs every `Graph` carries —
@@ -269,6 +270,8 @@ the project overview and quick start.
   `every` repeats a finite block, resetting the reconstruction cursor each cycle.
   Continuations are JSON data; the caller owns the clock and scheduler. Only
   pure control flow is reconstructed, never arbitrary external effects.
+- `Control.Monad.Effect.Random` — bounded indices with a range proof, drawn
+  from system entropy by the standalone handler.
 - `Control.Monad.Effect.Fresh` — hand out distinct `Nat`s: `fresh`/`runFresh`.
 - `Control.Monad.Effect.Trace` — diagnostics in the row, so `Eff [Trace] α`
   announces that a computation logs and a row without `Trace` provably does
@@ -2452,6 +2455,7 @@ the secrets, never their values.
 | `Linen.Control.Monad.Effect.Reader` | reader effect over `Eff`: `ask`/`asks`/`runReader`/`withReader` |
 | `Linen.Control.Monad.Effect.State` | state effect over `Eff`: `get`/`put`/`modify`/`gets`/`runState`/`evalState`/`execState` |
 | `Linen.Control.Monad.Effect.Producer` | pure sequential scripts: `yield`/`yieldAll`/`wait`, JSON-cursor `run` steps, and repeating `every` sources with caller-owned scheduling |
+| `Linen.Control.Monad.Effect.Random` | unbiased bounded random indices with a `Fin` result |
 | `Linen.Control.Monad.Effect.FileSystem.CurrentDirectory` | separate directory enumeration and metadata permissions at a host-selected root |
 | `Linen.Control.Monad.Effect.Network` | independently allowed DNS resolution and exact-peer TCP with directional byte limits |
 | `Linen.Control.Monad.Effect.Restricted` | additional proof-checked policies on base effect requests |
@@ -2882,9 +2886,10 @@ the secrets, never their values.
 | `Linen.System.Cell` | Signed native cell packages, input-indexed codecs and precompiled worker calls |
 | `Linen.System.Cell.Archive` | Bounded, indexed ZIP transport for signed TOML releases |
 | `Linen.System.Cell.SourceTree` | Capture, validate, and restore an optional Lake project |
-| `Linen.System.Cell.Native` | Prepare a checked static library and bind it to a typed Lean interface |
+| `Linen.System.Cell.Native` | Bind a signed static or hot-loaded shared library to its checked Lean interface |
 | `Linen.System.Cell.Project` | Plan a standard standalone Lean cell project and JSON-RPC worker |
-| `Linen.System.Cell.Run` | Pinned worker selection and JSON-RPC invocation |
+| `Linen.System.Cell.Run` | Pinned worker selection, JSON-RPC invocation and scheduled Cell following |
+| `Linen.System.Cell.Binary` | Compact, bounded Cell wire messages and framed stdio IPC |
 | `Linen.System.Cell.Reactive` | Scoped precompiled worker placements in observable DAGs |
 | `Linen.System.Cell.Cli` | Inspect, verify, pipe, serve and run precompiled cell graphs |
 | `Linen.System.Cell.Version` | Semantic release identities, precedence and version requirements |

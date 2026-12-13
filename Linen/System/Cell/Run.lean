@@ -1,5 +1,6 @@
 /- Operate on admitted native cell workers without recompiling. -/
 import Linen.System.Cell
+import Linen.Control.Observable
 import Lean.Data.JsonRpc
 
 namespace System.Cell
@@ -38,6 +39,39 @@ def PackageRef.openTyped (p : PackageRef) (keyring : FilePath) (codecs : Codecs 
 
 /-- A scoped positional JSON function backed by a verified worker. -/
 abbrev JsonCall := List Json → IO (Except String Json)
+
+/-- Decode a scheduled source's turn and reject a deadline that would spin
+    without advancing the caller's clock. -/
+def scheduledStep (now : Nat) (result : Json) : Except String (Control.Observable.Step Json Json) := do
+  let step ← fromJson? result
+  unless now < step.nextCallAt do throw "a scheduled Cell must return a future nextCallAt"
+  return step
+
+/-- Drive a subscription using the caller's transport. `wait` receives the
+    remaining delay and returns false on cancellation. It can wake early for
+    heartbeats; the monotonic clock still gates each worker turn. -/
+def followWith [Monad m] [MonadLiftT IO m] (call : JsonCall) (args : List Json)
+    (emit : Json → m Unit) (wait : Nat → m Bool) : m Unit := do
+  let start ← (IO.monoMsNow : IO Nat)
+  let mut cursor : Control.Observable.Cursor Json := .start
+  let mut wake := 0
+  repeat
+    let remaining := wake - ((← (IO.monoMsNow : IO Nat)) - start)
+    unless ← wait remaining do return ()
+    let now := (← (IO.monoMsNow : IO Nat)) - start
+    if now < wake then continue
+    let result ← call (args ++ [toJson now, toJson cursor])
+    let step ← IO.ofExcept ((result >>= scheduledStep now).mapError IO.userError)
+    for value in step.values do emit value
+    cursor := .resume step.state
+    wake := step.nextCallAt
+
+/-- Follow a scheduled Cell until the consumer stops or a call fails. The
+    clock is monotonic milliseconds since subscription. -/
+def follow (call : JsonCall) (args : List Json) (emit : Json → IO Unit) : IO Unit :=
+  followWith call args emit fun remaining => do
+    if remaining > 0 then IO.sleep (min remaining 60000).toUInt32
+    return true
 
 /-- Answer one worker JSON-RPC `call` envelope using the caller-selected function. -/
 def answer (call : JsonCall) (input : Json) : IO Json := do

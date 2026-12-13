@@ -20,3 +20,15 @@ private def second :=
 #guard (expand 2).timeline 100 == [(100, 2), (102, 12)]
 private def late := (Observable.periodic 1000 id 2110 (some 1000)).run
 #guard late.1 == [1] && late.2.2 == some 3000
+
+-- S4: a scheduled stream starts silently, skips missed ticks, and does not
+-- resample if a caller polls again before its next deadline.
+private def start := Observable.periodicTurn 1000 100 .start
+#guard start.values.isEmpty && start.nextCallAt == 1100
+private def lateTurn := Observable.periodicTurn 1000 3250 (.resume start.state)
+#guard lateTurn.values == [3] && lateTurn.nextCallAt == 4100
+private def earlyTurn := Observable.periodicTurn 1000 3300 (.resume lateTurn.state)
+#guard earlyTurn.values.isEmpty && earlyTurn.nextCallAt == 4100
+private def nextTurn := Observable.periodicTurn 1000 4100 (.resume earlyTurn.state)
+#guard nextTurn.values == [4] && nextTurn.nextCallAt == 5100
+#guard ((Observable.periodicTurn 0 0 .start).nextCallAt) == 1

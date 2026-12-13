@@ -1,4 +1,4 @@
-/- Finite cold observables with explicit, caller-scheduled delays. -/
+/- Finite cold observables and resumable streams with caller-scheduled delays. -/
 import Lean.Data.Json
 import Linen.Control.Monad.Effect
 
@@ -99,6 +99,47 @@ def timeline (source : Observable α) (start : Nat := 0) : List (Nat × α) := I
     | .emit value => values := (now, value) :: values
     | .wait milliseconds => now := now + milliseconds
   return values.reverse
+
+/-- A scheduled source either starts a new subscription or resumes its saved state.
+    A resumed state may itself serialize as null. -/
+inductive Cursor (σ : Type) where
+  | start
+  | resume (state : σ)
+  deriving Lean.ToJson, Lean.FromJson, DecidableEq, Repr
+
+/-- One finite turn of a source that does not complete. The caller persists
+    the state and invokes the next turn at or after `nextCallAt` on the same clock. -/
+structure Step (α σ : Type) where
+  /-- Values emitted by this turn, in order. -/
+  values : List α
+  /-- State to return to the next turn. -/
+  state : σ
+  /-- Absolute wake-up time in milliseconds on the subscription clock. -/
+  nextCallAt : Nat
+  deriving Lean.ToJson, Lean.FromJson, DecidableEq, Repr
+
+/-- Sample each emission in order, keeping the continuation and schedule unchanged. -/
+def Step.mapM {m : Type → Type} [Monad m] (step : Step α σ) (sample : α → m β) :
+    m (Step β σ) := do
+  return ⟨← step.values.mapM sample, step.state, step.nextCallAt⟩
+
+/-- The original phase and the last sampled tick of a periodic subscription. -/
+structure PeriodicState where
+  origin : Nat
+  tick : Nat
+  deriving Lean.ToJson, Lean.FromJson, DecidableEq, Repr
+
+/-- Schedule the first tick after a full period, then emit one tick index per
+    due turn. Late calls skip missed ticks; early calls do not sample again.
+    Periods are clamped to at least one millisecond. -/
+def periodicTurn (milliseconds now : Nat) (cursor : Cursor PeriodicState) : Step Nat PeriodicState :=
+  let previous : PeriodicState := match cursor with
+    | .start => ⟨now, 0⟩
+    | .resume state => state
+  let period := max 1 milliseconds
+  let tick := max previous.tick ((now - previous.origin) / period)
+  ⟨if previous.tick < tick then [tick] else [], ⟨previous.origin, tick⟩,
+    max (now + 1) (previous.origin + (tick + 1) * period)⟩
 
 /-- A periodic cold source with a caller-owned clock. First schedule without
     emitting, then emit the sample at the elapsed tick index (starting at 1).

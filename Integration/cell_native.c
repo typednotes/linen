@@ -3,7 +3,10 @@
 #include <pthread.h>
 
 extern lean_obj_res initialize_linen_Integration_CellNativeWorker(uint8_t builtin);
-extern lean_obj_res linen_cell_fixture_increment_dispatch(lean_obj_arg request);
+#ifndef CELL_DISPATCH
+#define CELL_DISPATCH linen_cell_fixture_increment_dispatch
+#endif
+extern lean_obj_res CELL_DISPATCH(lean_obj_arg request);
 
 static pthread_once_t init_once = PTHREAD_ONCE_INIT;
 static int initialized;
@@ -20,5 +23,5 @@ LEAN_EXPORT lean_obj_res linen_cell_fixture_increment(lean_obj_arg request) {
         return lean_io_result_mk_error(
             lean_mk_io_user_error(lean_mk_string("could not initialize the linked Cell")));
     }
-    return linen_cell_fixture_increment_dispatch(request);
+    return CELL_DISPATCH(request);
 }

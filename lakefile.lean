@@ -468,7 +468,7 @@ set LINEN_ALLOW_UNSEALED_DUCKDB=1.\n\
   Background: docs/linking.md section 4, and leanprover/lean4#15112."
 
 package linen where
-  version := v!"6.0.0"
+  version := v!"6.1.0"
   -- `lake test` builds `LinenTest`, whose `#guard`s run as it elaborates.
   testDriver := "LinenTest"
 
@@ -716,6 +716,13 @@ target duckdbNative pkg : Dynlib := do
       (traceArgs := identity ++ #[lib.toString, "-Wl,-rpath," ++ config.libDir.toString])
       (linker := linker)
 
+/-- Compile the shared Cell loader against Lean's native ABI. -/
+target cell.o pkg : FilePath := do
+  let output := pkg.buildDir / "ffi" / "cell.o"
+  let source ← inputTextFile (pkg.dir / "ffi" / "cell.c")
+  buildO output source #["-I", (← getLeanIncludeDir).toString]
+    (traceArgs := #["-O2", "-fPIC"]) (extraDepTrace := getLeanTrace)
+
 /-- Bundle the FFI object(s) into a static lib that Lake links automatically. -/
 extern_lib linenffi pkg := do
   let networkObj ← network.o.fetch
@@ -723,9 +730,10 @@ extern_lib linenffi pkg := do
   let tlsObj ← tls.o.fetch
   let sqlite3Obj ← sqlite3.o.fetch
   let sqlite3ShimObj ← sqlite3_shim.o.fetch
+  let cellObj ← cell.o.fetch
   -- OpenSSL is supplied by Lean's linker. Adding the system OpenSSL could
   -- select an incompatible libc or TLS implementation.
-  let objs := #[networkObj, joseObj, tlsObj, sqlite3Obj, sqlite3ShimObj]
+  let objs := #[networkObj, joseObj, tlsObj, sqlite3Obj, sqlite3ShimObj, cellObj]
   let staticLibFile := pkg.staticLibDir / nameToStaticLib "linenffi"
   buildStaticLib staticLibFile objs
 
@@ -811,6 +819,7 @@ lean_lib LinenTest where
 lean_exe linen where
   root := `Main
   needs := #[linenffi]
+  supportInterpreter := true
 
 -- The `System.GitFn` integration test: it creates a local fixture repository,
 -- fetches and checks it with the secure policy, builds workers with nested
@@ -846,6 +855,10 @@ lean_exe «cell-integration» where
 
 lean_exe «cell-unary-fixture» where
   root := `Integration.CellUnary
+  needs := #[linenffi]
+
+lean_exe «cell-scheduled-fixture» where
+  root := `Integration.CellScheduled
   needs := #[linenffi]
 
 lean_exe «cell-worker-fixture» where

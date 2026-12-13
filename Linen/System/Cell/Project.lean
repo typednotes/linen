@@ -138,7 +138,11 @@ def authoringGuide : String :=
   "open Control.Monad.Effect.FileSystem and use effects := [CurrentDirectory]. " ++
   "CurrentDirectory.entries returns an array with fields name : String, kind : IO.FS.FileType, and sizeBytes : Nat. " ++
   "Use entry.kind == .file for regular files. This effect applies to immediate entries, including names with spaces, and does not follow symlinks. " ++
-  "These are the supported standalone rows. The worker supplies the interpreter. " ++
+  "Use effects := [Control.Monad.Effect.Random] for bounded draws with Random.index. " ++
+  "The worker supplies the interpreter for these rows. " ++
+  "For an indefinite stream, use Control.Observable.Step with a required next deadline. " ++
+  "The positional codec takes the caller's arguments, a monotonic clock (Nat), then " ++
+  "Control.Observable.Cursor; the Linen CLI follow-local drives the calls. " ++
   "For preconditions or postconditions, define Cell.spec : Contract with that shape, Requires and Ensures, " ++
   "then use abbrev Cell.signature := Cell.spec.signature. Its inputs and results carry proofs, with .val for the underlying value. " ++
   "Define Cell.codecs : IO (Codecs Cell.signature) separately from the types. " ++

@@ -8,6 +8,7 @@ inductive Member where
   | manifest | signature | intent | constraints | contract | systemSpec | source
   | worker (ordinal : Nat)
   | library (ordinal : Nat)
+  | sharedLibrary (ordinal : Nat)
   deriving BEq
 
 /-- The exact ZIP member name. -/
@@ -21,6 +22,7 @@ def Member.name : Member → String
   | .source => "source.bundle"
   | .worker ordinal => s!"workers/{ordinal}"
   | .library ordinal => s!"lib/{ordinal}.a"
+  | .sharedLibrary ordinal => s!"lib/{ordinal}.shared"
 
 /-- Bounded count of supported runtime variants. -/
 def maxVariants : Nat := 8
@@ -32,12 +34,12 @@ def records : List Member := [.intent, .constraints, .contract, .systemSpec]
 def Member.limit (workerLimit : Nat) : Member → Nat
   | .manifest => 4 * 1024 * 1024
   | .signature => 65536
-  | .worker _ | .library _ => workerLimit
+  | .worker _ | .library _ | .sharedLibrary _ => workerLimit
   | .intent | .constraints | .contract | .systemSpec => 4 * 1024 * 1024
   | .source => SourceTree.maxBytes
 
 private def archiveLimit (workerLimit : Nat) : Nat :=
-  2 * maxVariants * workerLimit + SourceTree.maxBytes + 24 * 1024 * 1024
+  3 * maxVariants * workerLimit + SourceTree.maxBytes + 24 * 1024 * 1024
 
 private def unzipEnv : Array (String × Option String) :=
   #[("UNZIP", none), ("UNZIPOPT", none), ("ZIPINFO", none), ("ZIPINFOOPT", none)]
@@ -65,16 +67,18 @@ def openIndex (path : FilePath) (workerLimit : Nat) : IO Index := do
     unless listing.endsWith "\n" do throw "invalid Cell ZIP index"
     let names := (listing.splitOn "\n").dropLast
     unless names.length == names.eraseDups.length do throw "duplicate Cell archive member"
-    let allowed := fixed ++ [Member.source] ++ workers maxVariants ++
-      (List.range maxVariants).map Member.library
+     let allowed := fixed ++ [Member.source] ++ workers maxVariants ++
+       (List.range maxVariants).flatMap fun ordinal => [.library ordinal, .sharedLibrary ordinal]
     names.mapM fun name => do
       let some member := allowed.find? (·.name == name) | throw "unknown Cell archive member"
       return member : Except String (List Member)).mapError IO.userError)
   return ⟨path, members, workerLimit⟩
 
 /-- Match the ZIP index exactly against the signed release's expected files. -/
-def Index.check (index : Index) (count : Nat) (libraries : List Nat) (source : Bool) : IO Unit := do
+def Index.check (index : Index) (count : Nat) (libraries : List Nat) (source : Bool)
+    (sharedLibraries : List Nat := []) : IO Unit := do
   let expected := fixed ++ workers count ++ libraries.map Member.library ++
+    sharedLibraries.map Member.sharedLibrary ++
     (if source then [Member.source] else [])
   unless index.members.length == expected.length && expected.all index.members.contains do
     throw (IO.userError "Cell archive members differ from its signed release manifest")
@@ -87,9 +91,10 @@ def Index.read (index : Index) (member : Member) (limit : Nat) : IO ByteArray :=
     (min limit (member.limit index.workerLimit)) unzipEnv
 
 /-- Zip staged files in the release layout without directory index entries. -/
-def write (staging directory : FilePath) (count : Nat) (libraries : List Nat) (source : Bool) :
-    IO FilePath := do
+def write (staging directory : FilePath) (count : Nat) (libraries : List Nat) (source : Bool)
+    (sharedLibraries : List Nat := []) : IO FilePath := do
   let names := fixed ++ workers count ++ libraries.map Member.library ++
+    sharedLibraries.map Member.sharedLibrary ++
     (if source then [Member.source] else [])
   let archive := staging / "package.cell"
   let packed ← Process.run "zip" (#["-q", "-X", archive.toString] ++ names.toArray.map Member.name)

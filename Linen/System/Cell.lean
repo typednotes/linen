@@ -174,15 +174,15 @@ def BuildInputs.key (inputs : BuildInputs) (runtime : Runtime) : IO (Ref .build)
   let record := Json.arr #[.str "linen.cell.build.v1", toJson inputs, toJson runtime]
   return ⟨← Digest.ofBytes record.compress.toUTF8⟩
 
-/-- A compiler attestation for a single native worker executable. -/
+/-- A compiler attestation for a static archive or shared library. -/
 structure NativeLibrary where
   /-- Version 1 ABI entry point: a Lean `String → IO String` with positional JSON-RPC framing. -/
   symbol : String
   /-- Exact Lean compiler revision used to build the archive. -/
   leanCommit : String
-  /-- Digest of the static library bytes. -/
+  /-- Digest of the library bytes. -/
   sha256 : Ref .library
-  /-- Length of the static library bytes. -/
+  /-- Length of the library bytes. -/
   bytes : Nat
   deriving DecidableEq, Repr, ToJson, FromJson
 
@@ -192,7 +192,7 @@ private def NativeLibrary.validate (library : NativeLibrary) (limit : Nat) : Exc
       library.symbol.all (fun c => c.toNat < 128 && (c.isAlphanum || c == '_')) do
     throw "invalid Cell native entry point"
   unless Git.CommitSha.isValid library.leanCommit do throw "invalid Cell native Lean compiler revision"
-  unless 8 < library.bytes && library.bytes ≤ limit do throw "invalid Cell static library size"
+  unless 8 < library.bytes && library.bytes ≤ limit do throw "invalid Cell native library size"
 
 /-- A compiler attestation for a native worker and optional in-process library. -/
 structure Manifest where
@@ -217,6 +217,8 @@ structure Manifest where
   systemSpecSha256 : Option (Ref .systemSpec)
   /-- Optional native static library for this exact target and Lean compiler. -/
   library : Option NativeLibrary
+  /-- Optional native shared library for this exact target and Lean compiler. -/
+  sharedLibrary : Option NativeLibrary
   deriving DecidableEq, Repr
 
 /-- The format of a compiler-attested single worker. -/
@@ -233,12 +235,13 @@ private def Manifest.checked (revision : Revision) (buildKey : Ref .build)
     (release : Option Release) (dependencies : List Dependency := [])
     (sourceSha256 : Option (Ref .source) := none)
     (systemSpecSha256 : Option (Ref .systemSpec) := none)
-    (library : Option NativeLibrary := none) : Except String Manifest := do
+    (library sharedLibrary : Option NativeLibrary := none) : Except String Manifest := do
   runtime.validate
   unless 0 < artifactBytes && artifactBytes ≤ maxArtifactBytes do throw "invalid cell artifact size"
   if let some library := library then library.validate maxArtifactBytes
+  if let some library := sharedLibrary then library.validate maxArtifactBytes
   return ⟨revision, buildKey, runtime, artifactSha256, artifactBytes, release,
-     ← checkDependencies release dependencies, sourceSha256, systemSpecSha256, library⟩
+     ← checkDependencies release dependencies, sourceSha256, systemSpecSha256, library, sharedLibrary⟩
 
 instance : ToJson Manifest := ⟨fun m => Json.mkObj ([
     ("version", toJson (if m.dependencies.isEmpty then manifestVersion else dependencyManifestVersion)),
@@ -249,7 +252,8 @@ instance : ToJson Manifest := ⟨fun m => Json.mkObj ([
    (if m.dependencies.isEmpty then [] else [("dependencies", toJson m.dependencies)]) ++
    (m.sourceSha256.toList.map fun digest => ("sourceSha256", toJson digest)) ++
    (m.systemSpecSha256.toList.map fun digest => ("systemSpecSha256", toJson digest)) ++
-   (m.library.toList.map fun library => ("library", toJson library)))⟩
+    (m.library.toList.map fun library => ("library", toJson library)) ++
+    (m.sharedLibrary.toList.map fun library => ("sharedLibrary", toJson library)))⟩
 
 instance : FromJson Manifest := ⟨fun j => do
   let version ← j.getObjValAs? Nat "version"
@@ -267,7 +271,8 @@ instance : FromJson Manifest := ⟨fun j => do
     (← j.getObjValAs? Nat "artifactBytes") release dependencies
     (← (j.getObjVal? "sourceSha256").toOption.mapM fromJson?)
     (← (j.getObjVal? "systemSpecSha256").toOption.mapM fromJson?)
-    (← (j.getObjVal? "library").toOption.mapM fromJson?)⟩
+    (← (j.getObjVal? "library").toOption.mapM fromJson?)
+    (← (j.getObjVal? "sharedLibrary").toOption.mapM fromJson?)⟩
 
 /-- Make a manifest for an already built and checked executable. Only the
 trusted compiler can attest that these are the outputs of those inputs. -/
@@ -310,6 +315,23 @@ def Manifest.withNativeLibrary (manifest : Manifest) (symbol leanCommit : String
   let library : NativeLibrary := ⟨symbol, leanCommit, ⟨← Digest.ofBytes bytes⟩, bytes.size⟩
   IO.ofExcept ((library.validate maxArtifactBytes).mapError IO.userError)
   return { manifest with library := some library }
+
+-- Accept ELF shared objects and 64-bit little-endian Mach-O dylibs. The system
+-- loader makes the final architecture and native dependency checks.
+private def hasSharedLibraryHeader (bytes : ByteArray) : Bool :=
+  (bytes.size ≥ 18 && bytes.extract 0 4 == ByteArray.mk #[0x7f, 69, 76, 70] &&
+    bytes[5]! == 1 && bytes.extract 16 18 == ByteArray.mk #[3, 0]) ||
+  (bytes.size ≥ 16 && bytes.extract 0 4 == ByteArray.mk #[0xcf, 0xfa, 0xed, 0xfe] &&
+    bytes.extract 12 16 == ByteArray.mk #[6, 0, 0, 0])
+
+/-- Attest a shared library implementing the same entry ABI as the static
+    library. The compiler owns initialization and native dependency linkage. -/
+def Manifest.withSharedLibrary (manifest : Manifest) (symbol leanCommit : String)
+    (bytes : ByteArray) : IO Manifest := do
+  unless hasSharedLibraryHeader bytes do throw (IO.userError "expected an ELF shared object or Mach-O dylib")
+  let library : NativeLibrary := ⟨symbol, leanCommit, ⟨← Digest.ofBytes bytes⟩, bytes.size⟩
+  IO.ofExcept ((library.validate maxArtifactBytes).mapError IO.userError)
+  return { manifest with sharedLibrary := some library }
 
 /-- Return the exact UTF-8 text that a producer can sign with detached OpenPGP. -/
 def Manifest.render (m : Manifest) : String := (toJson m).compress
@@ -458,16 +480,19 @@ private def renderRelease (record : ReleaseIndex) (first : Manifest) : String :=
   let targets : Array Table := record.variants.mapIdx fun ordinal item =>
     let m := item.manifest
     let runtime := m.runtime
-    let library := m.library.map fun lib =>
-      ({} : Table) |>.insert `path (Archive.Member.library ordinal).name
+    let attachment (member : Archive.Member) (lib : NativeLibrary) :=
+      ({} : Table) |>.insert `path member.name
         |>.insert `symbol lib.symbol |>.insert `leanCommit lib.leanCommit
         |>.insert `sha256 lib.sha256.digest.hex |>.insert `bytes lib.bytes
     ({} : Table) |>.insert `target runtime.target |>.insert `worker item.worker
       |>.insert `toolchain runtime.leanToolchain |>.insert `abi runtime.runtimeAbi
       |>.insert `audit runtime.auditVersion |>.insert `codec runtime.codecSha256.digest.hex
       |>.insert `build m.buildKey.digest.hex |>.insert `sha256 m.artifactSha256.digest.hex
-      |>.insert `bytes m.artifactBytes |>.insertSome `library library
-  ppTable <| ({} : Table) |>.insert `format (1 : Nat)
+       |>.insert `bytes m.artifactBytes
+       |>.insertSome `library (m.library.map (attachment (.library ordinal)))
+       |>.insertSome `sharedLibrary (m.sharedLibrary.map (attachment (.sharedLibrary ordinal)))
+  let format : Nat := if record.variants.any (·.manifest.sharedLibrary.isSome) then 2 else 1
+  ppTable <| ({} : Table) |>.insert `format format
     |>.insert `name release.name.value |>.insert `version (toString release.version)
     |>.insert `provenance provenance |>.insert `files files
     |>.insert `dependencies dependencies |>.insert `targets targets
@@ -512,23 +537,27 @@ private def decodeRelease (table : Table) : EDecodeM (Except String ReleaseIndex
     let build : String ← t.decode `build
     let sha256 : String ← t.decode `sha256
     let bytes : Nat ← t.decode `bytes
-    let library : Option Table ← t.decode? `library
-    let library ← library.mapM fun lib => do
-      let path : String ← lib.decode `path
-      let symbol : String ← lib.decode `symbol
-      let leanCommit : String ← lib.decode `leanCommit
-      let sha256 : String ← lib.decode `sha256
-      let bytes : Nat ← lib.decode `bytes
-      return (do
-        unless path == (Archive.Member.library ordinal).name do throw "invalid Cell library entry"
-        return ⟨symbol, leanCommit, ⟨← Digest.check sha256⟩, bytes⟩ : Except String NativeLibrary)
+    let attachment (key : Name) (member : Archive.Member) : EDecodeM (Option (Except String NativeLibrary)) := do
+      let library : Option Table ← t.decode? key
+      library.mapM fun lib => do
+        let path : String ← lib.decode `path
+        let symbol : String ← lib.decode `symbol
+        let leanCommit : String ← lib.decode `leanCommit
+        let sha256 : String ← lib.decode `sha256
+        let bytes : Nat ← lib.decode `bytes
+        return (do
+          unless path == member.name do throw "invalid Cell library entry"
+          return ⟨symbol, leanCommit, ⟨← Digest.check sha256⟩, bytes⟩)
+    let library ← attachment `library (.library ordinal)
+    let sharedLibrary ← attachment `sharedLibrary (.sharedLibrary ordinal)
     return fun revision release dependencies source spec => (do
       let runtime : Runtime := ⟨toolchain, target, abi, audit, ⟨← Digest.check codec⟩⟩
       let manifest ← Manifest.checked revision ⟨← Digest.check build⟩ runtime
-        ⟨← Digest.check sha256⟩ bytes (some release) dependencies source spec (← library.mapM id)
+        ⟨← Digest.check sha256⟩ bytes (some release) dependencies source spec
+        (← library.mapM id) (← sharedLibrary.mapM id)
       return ⟨worker, manifest⟩ : Except String ReleaseVariant)
   return do
-    unless format == 1 do throw "unsupported Cell release archive format"
+    unless format == 1 || format == 2 do throw "unsupported Cell release archive format"
     let release : Release := ⟨← ReleaseName.parse name, ← Version.parse version⟩
     let git ← GitSource.check repository commit project moduleName declaration
     let revision : Revision := ⟨⟨← Digest.check intent⟩, ⟨← Digest.check constraints⟩,
@@ -537,6 +566,8 @@ private def decodeRelease (table : Table) : EDecodeM (Except String ReleaseIndex
     let source ← source.mapM (fun text => (fun hash => ⟨hash⟩) <$> Digest.check text)
     let spec := some ⟨← Digest.check systemSpec⟩
     let variants ← targets.mapM fun make => make revision release dependencies source spec
+    unless variants.any (·.manifest.sharedLibrary.isSome) == (format == 2) do
+      throw "Cell archive format does not match its shared library entries"
     return ⟨release, variants⟩
 
 private def parseRelease (text : String) : IO ReleaseIndex := do
@@ -576,9 +607,9 @@ private structure OpenArchive where
   signature : ByteArray
   variants : Array Variant
 
-private def libraryOrdinals (variants : Array Variant) : List Nat :=
+private def libraryOrdinals (variants : Array Variant) (present : Manifest → Bool) : List Nat :=
   variants.toList.zipIdx.filterMap fun (variant, ordinal) =>
-    if variant.manifest.library.isSome then some ordinal else none
+    if present variant.manifest then some ordinal else none
 
 private def openArchive (path keyring : FilePath) : IO OpenArchive := do
   let index ← Archive.openIndex path maxArtifactBytes
@@ -587,7 +618,8 @@ private def openArchive (path keyring : FilePath) : IO OpenArchive := do
   verifySignature text signature keyring
   let record ← parseRelease text
   let variants ← checkReleaseIndex record
-  index.check variants.size (libraryOrdinals variants) (variants.any (·.manifest.sourceSha256.isSome))
+  index.check variants.size (libraryOrdinals variants (·.library.isSome))
+    (variants.any (·.manifest.sourceSha256.isSome)) (libraryOrdinals variants (·.sharedLibrary.isSome))
   return ⟨index, text, signature, variants⟩
 
 /-- Authenticated manifest metadata and its source, before fetching a payload. -/
@@ -610,6 +642,7 @@ private def Attested.readMember (package : Attested) (member : Archive.Member) (
     let name := match member with
       | .worker _ => "worker"
       | .library _ => "libcell.a"
+      | .sharedLibrary _ => "libcell.shared"
       | _ => member.name
     package.location.read name limit
 
@@ -906,6 +939,19 @@ def Attested.readNativeLibrary (signed : Attested) : IO (Option (NativeLibrary �
     checkLibrary library bytes
     return (library, bytes)
 
+private def checkSharedLibrary (library : NativeLibrary) (bytes : ByteArray) : IO Unit := do
+  unless bytes.size == library.bytes && hasSharedLibraryHeader bytes &&
+      (← Digest.ofBytes bytes) == library.sha256.digest do
+    throw (IO.userError "Cell shared library does not match the manifest")
+
+/-- Verify and return the selected target's optional shared library without loading it. -/
+def Attested.readSharedLibrary (signed : Attested) : IO (Option (NativeLibrary × ByteArray)) :=
+  signed.manifest.sharedLibrary.mapM fun library => do
+    let ordinal := (signed.archive.map Prod.snd).getD 0
+    let bytes ← signed.readMember (.sharedLibrary ordinal) library.bytes
+    checkSharedLibrary library bytes
+    return (library, bytes)
+
 private def Attested.sharedFiles (signed : Attested) : IO (List (Archive.Member × ByteArray)) := do
   let revision := signed.manifest.revision
   let some spec := signed.manifest.systemSpecSha256
@@ -934,6 +980,7 @@ def Attested.verifyPayload (signed : Attested) : IO Nat := do
   if signed.manifest.systemSpecSha256.isSome then discard signed.sharedFiles
   discard signed.readSource
   discard signed.readNativeLibrary
+  discard signed.readSharedLibrary
   return worker.size
 
 /-- Package one release with one or more distinct signed target variants.
@@ -964,8 +1011,9 @@ def packArchive (keyring : FilePath) (fingerprint : String) (destination : FileP
     let directory := stage / "package"
     IO.FS.createDir directory
     IO.FS.createDir (directory / "workers")
-    let libraries := libraryOrdinals checked
-    unless libraries.isEmpty do IO.FS.createDir (directory / "lib")
+    let libraries := libraryOrdinals checked (·.library.isSome)
+    let sharedLibraries := libraryOrdinals checked (·.sharedLibrary.isSome)
+    unless libraries.isEmpty && sharedLibraries.isEmpty do IO.FS.createDir (directory / "lib")
     for (member, bytes) in common do IO.FS.writeBinFile (directory / member.name) bytes
     if let some tree := tree then
       IO.FS.writeBinFile (directory / Archive.Member.source.name) tree.encode
@@ -973,9 +1021,11 @@ def packArchive (keyring : FilePath) (fingerprint : String) (destination : FileP
       IO.FS.writeBinFile (directory / (Archive.Member.worker ordinal).name) (← package.readWorker)
       if let some (_, bytes) ← package.readNativeLibrary then
         IO.FS.writeBinFile (directory / (Archive.Member.library ordinal).name) bytes
+      if let some (_, bytes) ← package.readSharedLibrary then
+        IO.FS.writeBinFile (directory / (Archive.Member.sharedLibrary ordinal).name) bytes
     IO.FS.writeFile (directory / Archive.Member.manifest.name) text
     IO.FS.writeFile (directory / Archive.Member.signature.name) signature
-    Archive.write stage directory packages.length libraries tree.isSome
+    Archive.write stage directory packages.length libraries tree.isSome sharedLibraries
 
 /-- Verify every artifact in the pinned release archive and unpack the
     shared records, worker files and optional Lake project in a new directory. -/
@@ -991,7 +1041,8 @@ def unpackArchive (pin : Ref .manifest) (keyring source destination : FilePath) 
     let directory := stage / "package"
     IO.FS.createDir directory
     IO.FS.createDir (directory / "workers")
-    unless (libraryOrdinals archive.variants).isEmpty do IO.FS.createDir (directory / "lib")
+    if archive.variants.any (fun v => v.manifest.library.isSome || v.manifest.sharedLibrary.isSome) then
+      IO.FS.createDir (directory / "lib")
     IO.FS.writeFile (directory / Archive.Member.manifest.name) archive.text
     IO.FS.writeBinFile (directory / Archive.Member.signature.name) archive.signature
     for (member, bytes) in common do IO.FS.writeBinFile (directory / member.name) bytes
@@ -1004,6 +1055,11 @@ def unpackArchive (pin : Ref .manifest) (keyring source destination : FilePath) 
         let member := Archive.Member.library ordinal
         let bytes ← archive.index.read member library.bytes
         checkLibrary library bytes
+        IO.FS.writeBinFile (directory / member.name) bytes
+      if let some library := variant.manifest.sharedLibrary then
+        let member := Archive.Member.sharedLibrary ordinal
+        let bytes ← archive.index.read member library.bytes
+        checkSharedLibrary library bytes
         IO.FS.writeBinFile (directory / member.name) bytes
     if let some tree := tree then tree.writeFiles (directory / "source")
     return directory
@@ -1224,21 +1280,23 @@ private def Verified.checkCodecs (worker : Verified) (codecs : Codecs sig) : IO 
       codecs.id == worker.manifest.runtime.codecSha256 do
     throw (IO.userError "the Lean contract or codecs do not match the cell")
 
-private def Verified.withWorker (package : Verified) (use : System.Worker.Worker → IO α) : IO α := do
+private def Verified.withWorker [Monad m] [MonadFinally m] [MonadLiftT IO m]
+    (package : Verified) (use : System.Worker.Worker → m α) : m α := do
   IO.FS.withTempDir fun dir => do
-    let executable := dir / "worker"
-    IO.FS.writeBinFile executable package.artifact
-    let mode ← Process.run "chmod" #["0700", executable.toString] 5000
-    unless mode.ok do throw (IO.userError "could not set cell worker permissions")
-    let worker ← System.Worker.spawn "/usr/bin/env" #["-i", executable.toString]
+    let worker ← (do
+      let executable := dir / "worker"
+      IO.FS.writeBinFile executable package.artifact
+      let mode ← Process.run "chmod" #["0700", executable.toString] 5000
+      unless mode.ok do throw (IO.userError "could not set cell worker permissions")
+      System.Worker.spawn "/usr/bin/env" #["-i", executable.toString] : IO _)
     try use worker finally worker.stop
 
 /-- Give a host a scoped positional JSON call into a precompiled, admitted worker.
     Use `runLocal` when the caller can additionally check a typed codec bundle. -/
-def Verified.withJsonCall (package : Verified)
-    (use : (List Json → IO (Except String Json)) → IO α) (timeoutMillis : Nat := 30000) : IO α := do
+def Verified.withJsonCall [Monad m] [MonadFinally m] [MonadLiftT IO m] (package : Verified)
+    (use : (List Json → IO (Except String Json)) → m α) (timeoutMillis : Nat := 30000) : m α := do
   package.withWorker fun worker => do
-    let next ← IO.mkRef 0
+    let next ← (IO.mkRef (0 : Nat) : IO _)
     use fun args => do
       let id ← next.modifyGet fun n => (n, n + 1)
       let line ← IO.ofExcept ((System.Worker.Line.check (Worker.Rpc.request id args)).mapError IO.userError)

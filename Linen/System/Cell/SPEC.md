@@ -73,8 +73,8 @@
 - **S11. Worker scaffold.** The standalone project plan pins Linen to an exact
   commit and selects the caller's Lean toolchain. It supplies Lake files,
   an ignore rule, and a standard JSON-RPC stdio wrapper. The wrapper admits
-  pure computations and read-only metadata access to the worker's current
-  directory. Existing incompatible scaffold files cause refusal, existing ignore
+  pure computations, read-only current-directory metadata and bounded random
+  choices. Existing incompatible scaffold files cause refusal, existing ignore
   rules are preserved, and an identical scaffold needs no edits. The host
   supplies scoped reads and applies the plan. The author supplies the typed
   contract, codecs, and implementation at the two standard source paths.
@@ -109,8 +109,8 @@
   instances for ordinary results, while `withArguments` accepts an
   input-indexed result decoder. The boundary rejects the wrong arity
   before decoding any typed argument.
-- **S16. Release archive.** A `.cell` uses one ZIP layout, with signed
-  `manifest.toml` format 1, common intent, constraints, executable signature,
+- **S16. Release archive.** A `.cell` uses an indexed ZIP layout, with signed
+  `manifest.toml` format 1 or 2, common intent, constraints, executable signature,
   and Lean system specification, and one to eight distinct targets. All
   variants agree on release, revision, dependencies and shared digests.
   The manifest maps targets to `workers/<ordinal>`, records their exact
@@ -153,3 +153,28 @@
   before returning `Loaded sig`. No worker starts until the caller runs a
   scoped `Local sig` program. Altering the archive after admission cannot
   change the retained executable bytes.
+- **S21. Random and scheduled standalone Cells.** The `[Random]` row draws
+  fresh indices from the host's entropy source. Rejection sampling avoids
+  modulo bias; the result carries a proof it is in range, and entropy errors
+  propagate. `linen cell follow-local` consumes a scheduled Cell through
+  ordinary positional calls, appending a monotonic millisecond clock and a
+  tagged cursor. Each turn must report a strictly future deadline. The
+  caller waits for it, streams one JSON line per emission and retains only
+  the returned continuation. Each underlying worker call has a 30 s timeout.
+- **S22. Native shared images.** Format 2 signs a shared-library member per
+  supporting variant. Admission checks the exact manifest pin, independent
+  runtime and contract pins, target, Lean compiler and library bytes before
+  loading. The entry uses the same bounded ABI as static linking. New calls
+  can bind a replacement image; each existing callable retains its image for
+  the life of the process. Dependency-bearing variants need a separate
+  dependency-aware native admission path.
+- **S23. Binary transports.** One versioned compact codec carries the existing
+  positional JSON-RPC envelopes, with exact decimal values. `/binary` checks
+  the same call pin and version as `/call`; `binary-rpc` over stdio uses
+  bounded length-prefixed frames. Neither transport requires different Lean
+  contract codecs.
+- **S24. HTTP subscriptions.** `POST /stream` takes ordinary positional
+  arguments. The reader gets JSON SSE events in emission order. Each
+  subscription has its own worker, monotonic clock and cursor. Backpressure
+  applies before sending another event, idle periods get comment heartbeats,
+  and disconnecting ends the subscription and reaps its worker.
