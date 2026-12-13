@@ -28,5 +28,9 @@
   including triggers, views, and effects of database functions.
 - **S5. Composition.** Use the narrowed effect row for a computation that
   requires these guarantees. A host runs the row through the corresponding
-  interpreter. The standard standalone Cell worker admits the empty row
-  and the current-directory metadata row.
+  interpreter. The standard standalone Cell worker admits the empty row,
+  the current-directory metadata row and the bounded random row.
+- **S6. Random choice.** `Random.index last` requests an index between zero
+  and the inclusive `UInt32` bound `last`. Its `Fin` result carries the range
+  proof. The default handler reads fresh system entropy, rejects words in the
+  incomplete final bucket to avoid modulo bias, and propagates entropy errors.

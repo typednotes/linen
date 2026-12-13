@@ -1,6 +1,7 @@
 /- Compiler attestation fixture and Lean consumer, built against the contract alone. -/
 import Integration.CellContract
 import Linen.System.Cell.Run
+import Linen.System.Cell.Binary
 
 open System.Cell
 open Integration.CellContract
@@ -45,24 +46,32 @@ private def publish (dir worker : System.FilePath) (fingerprint : String) : IO U
 
 private def publishUnary (dir worker : System.FilePath) (fingerprint version : String)
     (target : Option String := none) (project : Option System.FilePath := none)
-    (withDependency : Bool := false) (library : Option System.FilePath := none) : IO Unit := do
+    (withDependency : Bool := false) (library sharedLibrary : Option System.FilePath := none)
+    (scheduled : Bool := false) : IO Unit := do
+  let moduleName := if scheduled then "Integration.CellScheduled" else "Integration.CellUnary"
+  let sourceText := if scheduled then include_str "CellScheduled.lean" else include_str "CellUnary.lean"
   let source ← io (GitSource.check "https://github.com/typednotes/linen"
-    (String.ofList (List.replicate 40 'a')) "." "Integration.CellUnary" "main")
-  let intent := (Lean.Json.mkObj [("intent", "Increment a natural number."),
-    ("documentation", "The unary example adds one."),
-    ("source", include_str "CellUnary.lean")]).compress
+    (String.ofList (List.replicate 40 'a')) "." moduleName "main")
+  let description := if scheduled then "Emit periodic tick indices."
+    else if sharedLibrary.isSome then "Return a larger natural number." else "Increment a natural number."
+  let intent := (Lean.Json.mkObj [("intent", .str description),
+    ("documentation", "A compiled Cell integration fixture."),
+    ("source", .str sourceText)]).compress
   let policy := (Lean.Json.mkObj [("effects", Lean.Json.arr #[])]).compress
-  let contract := (Lean.Json.mkObj [("signature", "Nat → Nat"),
-    ("arguments", Lean.Json.arr #["Nat"]), ("result", "Nat")]).compress
+  let inputs := if scheduled then #["Nat", "Control.Observable.Cursor Control.Observable.PeriodicState"] else #["Nat"]
+  let output := if scheduled then "Control.Observable.Step Nat Control.Observable.PeriodicState" else "Nat"
+  let signature := " → ".intercalate (inputs.toList ++ [output])
+  let contract := (Lean.Json.mkObj [("signature", .str signature),
+    ("arguments", Lean.toJson inputs), ("result", .str output)]).compress
   let revision : Revision := {
     source, intentSha256 := ⟨← hash intent⟩, constraintsSha256 := ⟨← hash policy⟩,
     contractSha256 := ⟨← hash contract⟩ }
   let host ← runtime
   let profile := { host with
     target := target.getD host.target
-    codecSha256 := ⟨← hash "one positional JSON natural"⟩ }
+    codecSha256 := ⟨← hash (if scheduled then "clock and cursor" else "one positional JSON natural")⟩ }
   let artifact ← System.Process.readBounded (← IO.FS.Handle.mk worker .read) maxArtifactBytes
-  let inputs := { (← fixtureInputs) with sourceSha256 := ← hash (include_str "CellUnary.lean") }
+  let inputs := { (← fixtureInputs) with sourceSha256 := ← hash sourceText }
   let manifest ← Manifest.make revision inputs profile artifact
   let name ← io (ReleaseName.parse (if withDependency then "math.dependent" else "math.increment"))
   let release : Release := ⟨name, ← io (Version.parse version)⟩
@@ -76,7 +85,9 @@ private def publishUnary (dir worker : System.FilePath) (fingerprint version : S
             auditVersion := profile.auditVersion }]
   else pure []
   let manifest ← io (manifest.withRelease release dependencies)
-  let spec := "(input : Nat) → { output : Nat // output = input + 1 }\n"
+  let spec := if scheduled then signature ++ "\n"
+    else if sharedLibrary.isSome then "(input : Nat) → { output : Nat // input < output }\n"
+    else "(input : Nat) → { output : Nat // output = input + 1 }\n"
   let manifest ← manifest.withSystemSpec spec
   IO.FS.createDirAll dir
   let manifest ← if let some project := project then do
@@ -88,6 +99,12 @@ private def publishUnary (dir worker : System.FilePath) (fingerprint version : S
     let bytes ← System.Process.readBounded (← IO.FS.Handle.mk library .read) maxArtifactBytes
     let manifest ← manifest.withNativeLibrary "linen_cell_fixture_increment" Lean.githash bytes
     IO.FS.writeBinFile (dir / "libcell.a") bytes
+    pure manifest
+  else pure manifest
+  let manifest ← if let some library := sharedLibrary then do
+    let bytes ← System.Process.readBounded (← IO.FS.Handle.mk library .read) maxArtifactBytes
+    let manifest ← manifest.withSharedLibrary "linen_cell_fixture_increment" Lean.githash bytes
+    IO.FS.writeBinFile (dir / "libcell.shared") bytes
     pure manifest
   else pure manifest
   IO.FS.writeBinFile (dir / "worker") artifact
@@ -275,6 +292,16 @@ def main (args : List String) : IO Unit := do
     publishUnary ⟨dir⟩ ⟨worker⟩ key "1.0.0" (withDependency := true)
   | ["publish-linkable-unary", dir, worker, key, version, project, library] =>
     publishUnary ⟨dir⟩ ⟨worker⟩ key version (project := some ⟨project⟩) (library := some ⟨library⟩)
+  | ["publish-shared-unary", dir, worker, key, version, library] =>
+    publishUnary ⟨dir⟩ ⟨worker⟩ key version (sharedLibrary := some ⟨library⟩)
+  | ["publish-scheduled", dir, worker, key] =>
+    publishUnary ⟨dir⟩ ⟨worker⟩ key "1.0.0" (scheduled := true)
+  | ["encode-binary", request] =>
+    let bytes ← io (Lean.Json.parse request >>= Binary.encode)
+    (← IO.getStdout).write bytes
+  | ["decode-binary"] =>
+    let bytes ← (← IO.getStdin).read (Binary.maxBytes + 1).toUSize
+    IO.println (← io (Binary.decode bytes)).compress
   | ["verify", dir, key] =>
     let dir : System.FilePath := ⟨dir⟩
     Manifest.verifyFiles (dir / "manifest.json") (dir / "worker")

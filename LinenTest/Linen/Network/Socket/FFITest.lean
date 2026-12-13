@@ -61,4 +61,30 @@ namespace Tests.Network.Socket.FFI
   unless infos.length > 0 do
     throw (IO.userError "getAddrInfo returned no results for 127.0.0.1:80")
 
+-- S7: a socket created after many other handles can still be polled.
+#eval show IO Unit from do
+  let mut padding := #[]
+  for _ in [0:1024] do
+    match ← (IO.FS.Handle.mk "/dev/null" .read).toBaseIO with
+    | .ok handle => padding := padding.push handle
+    | .error (.resourceExhausted ..) => return ()
+    | .error error => throw error
+  let listener ← socketCreate Family.inet.toUInt8 SocketType.stream.toUInt8
+  try
+    unless (← socketGetFd listener) ≥ 1024 do
+      throw (IO.userError "expected a high-numbered socket descriptor")
+    socketBind listener "127.0.0.1" 0
+    socketListen listener 1
+    match ← socketPoll listener 0 0 with
+    | .timeout => pure ()
+    | _ => throw (IO.userError "expected an idle listener to time out")
+    -- Keep the padding live until after polling.
+    let some last := padding.back? | throw (IO.userError "expected descriptor padding")
+    discard (last.read 1)
+  finally
+    socketClose listener
+  match ← socketPoll listener 0 0 with
+  | .error _ => pure ()
+  | _ => throw (IO.userError "expected polling a closed socket to fail")
+
 end Tests.Network.Socket.FFI

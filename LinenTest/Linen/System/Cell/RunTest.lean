@@ -19,3 +19,16 @@ private def location (url : String) : Except String Location := do
 #guard ((Lean.fromJson? (α := Event) ((Lean.Json.parse
   "{\"subject\":\"input\",\"time\":0,\"value\":1152921504606846976}").toOption.get!)).toOption.map
   (·.value.getNat?.toOption)) == some (some (2^60))
+
+-- A resumed null state has a different envelope from the initial call.
+open Control.Observable in
+#guard (Lean.fromJson? (α := Cursor Lean.Json) (Lean.toJson (.resume .null : Cursor Lean.Json)))
+  matches .ok (.resume .null)
+
+private def nextAt (time : Nat) : Lean.Json :=
+  Lean.toJson (⟨[Lean.Json.str "word"], Lean.Json.null, time⟩ :
+    Control.Observable.Step Lean.Json Lean.Json)
+
+#guard (scheduledStep 100 (nextAt 99)).isOk == false
+#guard (scheduledStep 100 (nextAt 100)).isOk == false
+#guard (scheduledStep 100 (nextAt 101)).toOption.map (·.values) == some [.str "word"]

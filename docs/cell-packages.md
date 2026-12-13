@@ -25,7 +25,7 @@ Java `.jar` or a Python `.whl`. It contains:
   toolchain, Lake configuration, and Lean modules in their original relative
   paths.
 - **Precompiled artifacts:** a worker executable and, when available, a
-  static library for each target. A target identifies the OS and architecture
+  static archive or a hot-loadable shared library for each target. A target identifies the OS and architecture
   and carries the toolchain and ABI information needed for compatibility.
 - **Manifest (`manifest.toml`):** the release version, dependencies, and a mapping from each
   supported target to its archive members. The manifest binds the intent,
@@ -55,8 +55,7 @@ edits in its selected directory. `System.Cell.Project.Sources.files` supplies th
 standard paths for the typed contract and implementation. Build the resulting
 project with `lake build cell-worker`.
 
-The scaffold supports pure Cells and current-directory metadata Cells.
-Compiler admission and signing use the same workflow for both rows.
+The scaffold supports pure, current-directory metadata and random Cells.
 
 For a directory listing, import `Linen.System.Cell`, open
 `Control.Monad.Effect.FileSystem`, and use `effects := [CurrentDirectory]`.
@@ -66,6 +65,40 @@ sizes in the implementation. Filter `kind == .file` to list regular files.
 Run the worker from the directory you want to inspect. The worker reports
 symbolic links as links and reads neither their targets nor file contents.
 [Granular effect contracts](../Linen/Control/Monad/Effect/SPEC.md).
+
+For a random choice, use `effects := [Control.Monad.Effect.Random]` and call
+`Control.Monad.Effect.Random.index last`. The `UInt32` upper bound is inclusive;
+the returned `Fin (last.toNat + 1)` can index a nonempty vocabulary whose size
+is known. The standalone handler reads the system entropy source on each draw.
+
+An indefinite source uses the ordinary Cell call protocol as a sequence of
+turns. Append a positional clock `Nat` and `Control.Observable.Cursor S` after
+the caller's arguments. Return a `Control.Observable.Step B S` with `values`,
+`state`, and `nextCallAt` on that clock. For a repeating source, use
+`periodicTurn` for the schedule and sample each due tick in the declared `Eff`
+row. The caller handles time and cancellation:
+
+```sh
+linen cell follow-local .lake/build/bin/cell-worker '[]'
+```
+
+This prints one JSON value per line until stopped with Ctrl-C. The supplied
+array contains the caller's input only; the runner owns the clock and cursor.
+A scheduled Cell's deadline must be strictly in the future.
+
+For a signed package, use `linen cell follow trust.gpg selection.json '[ARGS]'`.
+For HTTP, start `linen cell serve trust.gpg selection.json` and post the same
+ordinary argument array to `/stream`:
+
+```sh
+curl --no-buffer -H 'Content-Type: application/json' -d '[]' http://127.0.0.1:8080/stream
+```
+
+The server keeps the response open and sends one SSE `data:` event per
+emission. Each subscription gets its own worker and cursor. Quiet periods
+send comment heartbeats; disconnecting closes the subscription. For
+client-owned scheduling, reuse the HTTP connection for `/invoke` calls and
+send the clock and cursor yourself.
 
 For a caller-authored Lean interface, `Project.providedContract` preserves the
 module and supplies the standard `Cell.spec` entry for a bare `Cell.signature`.
@@ -124,8 +157,10 @@ A `.cell` contains `manifest.toml`, its detached OpenPGP signature
 `manifest.asc`, `intent.json`, `constraints.json`, `contract.json`,
 `system-spec.lean`, and the compiled workers listed in `[[targets]]`.
 The optional `source.bundle` holds the Lake project files. Each target has
-one worker. All targets must agree on the release, authoring files, source
-revision, and dependencies.
+one worker and can carry independently attested static and shared libraries.
+All targets must agree on the release, authoring files, source revision, and
+dependencies. Format 1 remains valid for archives without shared libraries;
+format 2 adds the signed `lib/<ordinal>.shared` members.
 
 Linen 6 requires this layout. To migrate a Linen 5.x `.cell`, repackage from
 the original compiler outputs with a signed system specification and use the
@@ -458,6 +493,56 @@ the call runs in the current process and the `.cell` is no longer needed.
 Only link libraries from a compiler trusted to run code in the consumer's
 process. Targets without a static library are still usable as workers.
 
+## Hot-load a shared library
+
+The compiler can also build the same `String → IO String` entry as an ELF
+shared object or Mach-O dylib. Link its initialization shim and call
+`Manifest.withSharedLibrary symbol Lean.githash bytes` before signing. Put the
+bytes at `libcell.shared` in the compiler's variant directory. The entry ABI,
+underlying JSON-RPC codec, and contract checks are the same as for a static
+library. The shared artifact must resolve against the receiving Lean process
+and its approved native libraries. For a Lake executable that hosts a shared
+Cell, set `supportInterpreter := true` so the image can resolve symbols from
+the host.
+
+```sh
+linen cell exec-dynamic trust.gpg increment-archive.json "$CONTRACT_SHA256" '[41]'
+```
+
+A Lean program uses `System.Cell.Native.load selection keyring codecs` for a
+dependent `Native.Linked sig`. Load a new signed selection to change behavior
+for new calls. Existing callables keep their selected image; mappings are
+retained until process exit because Lean initializers may retain code
+pointers. Shared images are currently admitted for packages without declared
+Cell dependencies.
+
+## Binary calls over HTTP and IPC
+
+`System.Cell.Binary.encode` and `decode` exchange the same exact value tree as
+the checked JSON codecs, without serializing it as JSON text. A version-1
+message starts with byte `1`. A value then starts with one of these tags:
+
+- `0` null, `1` false, `2` true.
+- `3` signed 64-bit integer, zig-zag encoded as a base-128 varint.
+- `4` arbitrary decimal, as length-prefixed UTF-8 texts for the signed
+  mantissa and the nonnegative exponent of its decimal denominator.
+- `5` length-prefixed UTF-8 text.
+- `6` array, with an element count followed by values.
+- `7` object, with a pair count followed by UTF-8 keys and values.
+
+String lengths and collection counts use unsigned base-128 varints. The
+codec limits messages to 1 MiB and rejects trailing bytes, duplicate keys and
+malformed values.
+
+- `POST /binary` accepts one binary JSON-RPC envelope and returns one using
+  `application/vnd.linen.cell-binary`. Use the same pin/version argument as
+  `/call`. The connection can be kept alive across requests.
+- `linen cell binary-rpc trust.gpg selection.json` uses the same message
+  encoding over stdin and stdout, with each versioned message prefixed by
+  its four-byte little-endian byte count. Calls use ordinary positional
+  arguments like `linen cell rpc`. The parent can drive a scheduled Cell by
+  sending clock/cursor calls over the same process.
+
 ## Load precompiled cells into a reactive DAG
 
 Use `ReactivePlan.run` from a host such as Lun, or run
@@ -480,7 +565,7 @@ arguments. Hosts that have the Lean interface can also use the existing typed
 ## Offline integration test
 
 ```sh
-lake build --wfail linen cell-integration cell-worker-fixture cell-unary-fixture
+lake build --wfail linen cell-integration cell-worker-fixture cell-unary-fixture cell-scheduled-fixture
 python3 Integration/cell_package.py .lake/build/bin/cell-integration
 python3 Integration/cell_portable.py .lake/build/bin/linen
 ```
@@ -490,8 +575,9 @@ executable contains the addition implementation. The test signs that worker
 with a disposable key and reuses it across two local scopes and a loopback TLS
 server. It exercises signed release selection, dependency backtracking and
 lock replay, and checks refusal of altered versions, payloads, signatures,
-manifest pins and runtime ABIs. The portable check also links and executes
-a signed native library in a separate Lake consumer and round-trips a Lake
-source project. The tests need
+manifest pins and runtime ABIs. The portable check also links a static library,
+hot-loads two signed images in the same Lean process, checks binary IPC and
+HTTP keep-alive, follows an SSE subscription, and round-trips a Lake source
+project. The tests need
 `gpg`, `gpgv`, `curl` and `openssl`. See the
 [format and execution contract](../Linen/System/Cell/SPEC.md).

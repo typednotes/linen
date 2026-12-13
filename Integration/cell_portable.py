@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import shutil
@@ -13,6 +14,8 @@ import tomllib
 import urllib.request
 import os
 import select
+import sys
+import time
 
 
 def main():
@@ -32,8 +35,8 @@ def main():
         gnupg.mkdir(mode=0o700)
         env = dict(os.environ, GNUPGHOME=str(gnupg))
 
-        def run(*args, input=None, check=True, cwd=None, timeout=30):
-            return subprocess.run(args, input=input, env=env, text=True, capture_output=True,
+        def run(*args, input=None, check=True, cwd=None, timeout=30, text=True):
+            return subprocess.run(args, input=input, env=env, text=text, capture_output=True,
                                   check=check, cwd=cwd, timeout=timeout)
 
         def write(name, value):
@@ -87,6 +90,24 @@ def main():
             assert json.loads(cell("records", archive_selection).stdout) == records
             assert cell("run", archive_selection, input="41\n").stdout == "42\n"
             assert cell("exec", archive_selection, "[41]").stdout == "42\n"
+            def binary_encode(value):
+                return run(compiler, "encode-binary", json.dumps(value), text=False).stdout
+
+            def binary_decode(payload):
+                return json.loads(run(compiler, "decode-binary", input=payload, text=False).stdout)
+
+            requests = [dict(jsonrpc="2.0", method="call", id=i, params=[n])
+                        for i, n in enumerate((41, 2**60), start=1)]
+            encoded = [binary_encode(request) for request in requests]
+            frames = b"".join(len(data).to_bytes(4, "little") + data for data in encoded)
+            replies = cell("binary-rpc", archive_selection, input=frames, text=False).stdout
+            for request in requests:
+                size = int.from_bytes(replies[:4], "little")
+                reply = binary_decode(replies[4:4 + size])
+                assert reply["id"] == request["id"] and reply["result"] == request["params"][0] + 1
+                replies = replies[4 + size:]
+            assert not replies
+            assert cell("binary-rpc", archive_selection, input=frames[:-1], text=False, check=False).returncode
             unpacked = root / "unpacked"
             cell("unpack", archive_selection, unpacked)
             package_dir = Path(selections[0]["location"])
@@ -116,6 +137,53 @@ def main():
             lib = root / "libfixture.a"
             shutil.copyfile(repo / ".lake" / "build" / "lib" / "liblinen_CellNativeFixture.a", lib)
             run("ar", "rcs", lib, shim)
+            shared_selections = []
+            native_objects = repo / ".lake" / "build" / "lib" / "liblinen_CellNativeFixture.a"
+            for ordinal, dispatcher in enumerate(("increment", "increase")):
+                shim = root / f"shared-{ordinal}.o"
+                run("cc", "-fPIC", "-I", lean_prefix / "include",
+                    f"-DCELL_DISPATCH=linen_cell_fixture_{dispatcher}_dispatch", "-c",
+                    repo / "Integration" / "cell_native.c", "-o", shim, cwd=repo)
+                image = root / f"shared-{ordinal}.lib"
+                if sys.platform == "darwin":
+                    run("cc", "-dynamiclib", "-Wl,-undefined,dynamic_lookup",
+                        f"-Wl,-force_load,{native_objects}", shim, "-o", image, cwd=repo)
+                else:
+                    run("cc", "-shared", "-Wl,--whole-archive", native_objects, "-Wl,--no-whole-archive",
+                        shim, "-pthread", "-o", image, cwd=repo)
+                location = root / f"shared-package-{ordinal}"
+                pin = run(compiler, "publish-shared-unary", location, worker, fingerprint,
+                          f"3.{ordinal}.0", image).stdout.strip()
+                record = json.loads((location / "manifest.json").read_text())
+                package = dict(location=str(location), pin=pin, runtime=record["runtime"])
+                package_selection = write(f"shared-input-{ordinal}.json", package)
+                shared_archive = root / f"shared-{ordinal}.cell"
+                pack(shared_archive, package_selection)
+                with zipfile.ZipFile(shared_archive) as zipped:
+                    release = tomllib.loads(zipped.read("manifest.toml").decode())
+                    assert release["format"] == 2
+                    assert release["targets"][0]["sharedLibrary"]["path"] == "lib/0.shared"
+                selected = write(f"shared-select-{ordinal}.json", dict(package, location=str(shared_archive)))
+                shared_selections.append(selected)
+                contract_pin = record["revision"]["contractSha256"]
+                assert cell("exec-dynamic", selected, contract_pin, "[41]").stdout == f"{42 + ordinal}\n"
+                assert cell("exec-dynamic", selected, "0" * 64, "[41]", check=False).returncode
+                cell("verify", selected)
+                if ordinal == 0:
+                    materialized = root / "shared-tree"
+                    cell("unpack", selected, materialized)
+                    assert (materialized / "lib" / "0.shared").read_bytes() == image.read_bytes()
+                    altered = root / "altered-shared.cell"
+                    with zipfile.ZipFile(shared_archive) as original, zipfile.ZipFile(altered, "w") as changed:
+                        for member in original.namelist():
+                            content = original.read(member)
+                            if member == "lib/0.shared":
+                                content = content[:-1] + bytes([content[-1] ^ 1])
+                            changed.writestr(member, content)
+                    altered_selection = write("altered-shared.json", dict(package, location=str(altered)))
+                    result = cell("exec-dynamic", altered_selection, contract_pin, "[41]", check=False)
+                    assert "shared library does not match" in result.stderr
+                    assert cell("verify", altered_selection, check=False).returncode
             targets = []
             for name, target in (("primary", "-"), ("secondary", "test-other-target")):
                 location = root / name
@@ -189,6 +257,7 @@ lean_lib Linked where
 @[default_target]
 lean_exe consumer where
   root := `Main
+  supportInterpreter := true
 """)
             (client / "Main.lean").write_text("""
 import Linked.Binding
@@ -208,23 +277,32 @@ def fixtureCodecs : Codecs unary :=
 
 def fixture := CellLink.linen_cell_fixture_increment.link fixtureCodecs
 
+def selection (path : String) : IO PackageRef := do
+  let text ← IO.FS.readFile ⟨path⟩
+  checked (Lean.Json.parse text >>= Lean.fromJson?)
+
 def main (args : List String) : IO Unit := do
   unless (← fixture.call 41).toOption == some 42 do
     throw (IO.userError "linked library returned the wrong answer")
-  if let [selection, keyring] := args then
-    let text ← IO.FS.readFile ⟨selection⟩
-    let target : PackageRef ← checked (Lean.Json.parse text >>= Lean.fromJson?)
+  if let [path, keyring] := args then
+    let target ← selection path
     let wrong ← checked (Digest.check (String.ofList (List.replicate 64 '0')))
     let result ← (target.openTyped ⟨keyring⟩ { fixtureCodecs with contract := ⟨wrong⟩ }).toBaseIO
     if result.isOk then throw (IO.userError "incompatible contract was loaded")
     let loaded ← target.openTyped ⟨keyring⟩ fixtureCodecs
     unless (← loaded.run (Local.call (sig := unary) 41)).toOption == some 42 do
       throw (IO.userError "dynamically loaded Cell returned the wrong answer")
+  if let [first, second, keyring] := args then
+    let old ← Native.load (← selection first) ⟨keyring⟩ fixtureCodecs
+    let new ← Native.load (← selection second) ⟨keyring⟩ fixtureCodecs
+    unless (← new.call 41).toOption == some 43 && (← old.call 41).toOption == some 42 do
+      throw (IO.userError "hot loading changed a previously admitted Cell")
 """)
             built = run("lake", "build", "--wfail", cwd=client, check=False, timeout=150)
             assert built.returncode == 0, built.stdout + built.stderr
             consumer = client / ".lake" / "build" / "bin" / "consumer"
             run(consumer, release_selections[0], keyring)
+            run(consumer, *shared_selections, keyring)
             moved = release_archive.with_suffix(".offline")
             release_archive.rename(moved)
             run(consumer)
@@ -330,19 +408,78 @@ def main (args : List String) : IO Unit := do
                     line = server.stderr.readline()
                     assert line.startswith("linen cell listening on "), line
                     base = "http://" + line.strip().rsplit(" ", 1)[1]
-                    def http(path, value):
+                    def http_json(path, value):
                         request = urllib.request.Request(base + path, json.dumps(value).encode(),
                                                          {"Content-Type": "application/json"})
                         with urllib.request.urlopen(request, timeout=5) as response:
                             return json.load(response)
-                    assert http("/invoke", [41]) == 42
+                    assert http_json("/invoke", [41]) == 42
                     envelope = dict(version=1, pin=selections[0]["pin"])
-                    assert http("/call", dict(req, params=[envelope, 41]))["result"] == dict(cell=envelope, value=42)
-                    assert "error" in http("/call", dict(req, params=[dict(envelope, pin="0" * 64), 41]))
+                    assert http_json("/call", dict(req, params=[envelope, 41]))["result"] == dict(cell=envelope, value=42)
+                    assert "error" in http_json("/call", dict(req, params=[dict(envelope, pin="0" * 64), 41]))
+                    host, port = base.removeprefix("http://").split(":")
+                    conn = http.client.HTTPConnection(host, int(port), timeout=5)
+                    try:
+                        conn.connect()
+                        socket = conn.sock
+                        for value in (41, 2**60):
+                            payload = binary_encode(dict(req, params=[envelope, value]))
+                            conn.request("POST", "/binary", payload,
+                                         {"Content-Type": "application/vnd.linen.cell-binary"})
+                            response = conn.getresponse()
+                            assert response.status == 200
+                            assert response.getheader("Content-Type") == "application/vnd.linen.cell-binary"
+                            reply = binary_decode(response.read())
+                            assert reply["result"] == dict(cell=envelope, value=value + 1)
+                            assert conn.sock is socket, "binary calls did not reuse the HTTP connection"
+                        conn.request("POST", "/binary", b"\x01\x05\xff")
+                        response = conn.getresponse()
+                        assert response.status == 400 and "error" in json.loads(response.read())
+                    finally:
+                        conn.close()
                 finally:
                     server.terminate()
                     server.wait(timeout=5)
-            print("PASS: signed TOML releases, optional source, native linking, typed runtime loading, CLI, HTTP and graph replay")
+
+            scheduled = root / "scheduled"
+            pin = run(compiler, "publish-scheduled", scheduled, binary.with_name("cell-scheduled-fixture"),
+                      fingerprint).stdout.strip()
+            runtime = json.loads((scheduled / "manifest.json").read_text())["runtime"]
+            scheduled_input = write("scheduled.json", dict(location=str(scheduled), pin=pin, runtime=runtime))
+            scheduled_archive = root / "scheduled.cell"
+            pack(scheduled_archive, scheduled_input)
+            selected_schedule = write("scheduled-archive.json",
+                                      dict(location=str(scheduled_archive), pin=pin, runtime=runtime))
+            stream_temp = root / "stream-runtime"
+            stream_temp.mkdir()
+            with subprocess.Popen([binary, "cell", "serve", keyring, selected_schedule, "0"],
+                                  env=dict(env, TMPDIR=str(stream_temp)),
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) as server:
+                try:
+                    assert select.select([server.stderr], [], [], 10)[0], "SSE server did not start"
+                    address = server.stderr.readline().strip().rsplit(" ", 1)[1]
+                    request = urllib.request.Request(f"http://{address}/stream", b"[]",
+                                                     {"Content-Type": "application/json"})
+                    with urllib.request.urlopen(request, timeout=8) as response:
+                        assert response.getheader("Content-Type") == "text/event-stream"
+                        assert response.readline() == b": subscribed\n"
+                        assert response.readline() == b"\n"
+                        values = []
+                        for _ in range(3):
+                            line = response.readline()
+                            assert line.startswith(b"data: "), line
+                            values.append(json.loads(line.removeprefix(b"data: ")))
+                            assert response.readline() == b"\n"
+                        assert values == sorted(set(values)) and values[0] > 0
+                        assert len(list(stream_temp.glob("*/worker"))) == 2
+                    deadline = time.monotonic() + 5
+                    while len(list(stream_temp.glob("*/worker"))) != 1:
+                        assert time.monotonic() < deadline, "SSE disconnect did not release the worker"
+                        time.sleep(0.05)
+                finally:
+                    server.terminate()
+                    server.wait(timeout=5)
+            print("PASS: signed releases, source, static and dynamic libraries, binary IPC/HTTP, SSE and graph replay")
             if options.output:
                 print(f"Signed demo packages and graph: {root}")
         finally:

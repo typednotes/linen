@@ -74,6 +74,7 @@ import Linen.Control.Monad.Effect.Writer
 import Linen.Control.Monad.Effect.NonDet
 import Linen.Control.Monad.Effect.Coroutine
 import Linen.Control.Monad.Effect.Producer
+import Linen.Control.Monad.Effect.Random
 import Linen.Control.Monad.Effect.Fresh
 import Linen.Control.Monad.Effect.Trace
 import Linen.Control.Monad.Effect.FileSystem
@@ -601,6 +602,7 @@ import Linen.System.Worker
 import Linen.System.Worker.Rpc
 import Linen.System.Cell.Version
 import Linen.System.Cell.Archive
+import Linen.System.Cell.Binary
 import Linen.System.Cell.SourceTree
 import Linen.System.Cell.Native
 import Linen.System.Cell
