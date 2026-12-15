@@ -427,6 +427,9 @@ See the **[documentation index](docs/README.md)** and the **[module reference](d
 
 ## Build & Test
 
+Use `./run.sh` for the build, test and example menu or `./run.sh --help` for
+commands and defaults from [`run.toml`](run.toml).
+
 ```bash
 lake build          # build the library
 lake test    # builds LinenTest: runs every #guard / #eval check

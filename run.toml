@@ -1,0 +1,36 @@
+# Project tasks. Use single-line literal strings. Inline comments appear in help.
+[build]
+default = 'strict'
+strict = 'lake build --wfail' # Build the Lean library.
+cli = 'lake build --wfail linen' # Build the Linen CLI.
+
+[test]
+default = 'lean'
+lean = 'lake test --wfail' # Elaborate the LinenTest guards.
+gitfn = 'lake exe gitfn-integration' # Local Git function integration tests.
+gitfn-remote = 'lake exe gitfn-remote' # Remote Git function integration; requires credentials.
+
+[examples]
+default = 'echo'
+echo = 'lake exe examples echo' # Self-checking green-threaded echo server.
+bench = 'lake exe examples bench' # Local green-thread versus blocking-pool benchmark.
+postgrest = 'lake exe examples postgrest' # In-memory PostgREST requests and OpenAPI.
+quic = 'lake exe examples quic' # QUIC and QPACK wire round trip.
+recv = 'lake exe examples recv' # Blocking socket round trip.
+resourcet = 'lake exe examples resourcet' # Cleanup of temporary files and resources.
+conduit = 'lake exe examples conduit' # Conduit pipelines.
+stm = 'lake exe examples stm' # Software transactional memory.
+streaming-commons = 'lake exe examples streaming-commons' # Streaming socket round trip.
+tls = 'lake exe examples tls' # Local TLS round trip.
+httpclient = 'lake exe examples httpclient' # HTTP client round trip.
+httpconduit = 'lake exe examples httpconduit' # Scoped HTTP response streaming.
+req = 'lake exe examples req' # Typed HTTP request builder.
+webapp = 'lake exe examples webapp' # Application and middleware round trip.
+webappstatic = 'lake exe examples webappstatic' # Static file serving from a temporary directory.
+server = 'lake exe examples server' # HTTP/1.1 engine serving the demo application.
+websockets = 'lake exe examples websockets' # Self-checking WebSocket echo.
+vault = 'lake exe examples vault' # Typed keys in a heterogeneous map.
+vector = 'lake exe examples vector' # Vector combinators.
+effects = 'lake exe examples effects no-db' # Capabilities over files and sockets, without PostgreSQL.
+gitfn = 'lake exe examples gitfn' # Compile Git-sourced functions into a reactive graph.
+todo = 'lake exe examples todo check' # Self-checking typed TODO application.

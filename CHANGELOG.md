@@ -7,6 +7,10 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 
 ## [Unreleased]
 
+### Added
+
+- Root `run.sh` menu and `run.toml` defaults for local builds, tests and examples.
+
 ## [6.1.0] - 2026-12-13
 
 ### Added
