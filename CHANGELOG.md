@@ -11,6 +11,11 @@ format. Entries follow [Keep a Changelog](https://keepachangelog.com):
 
 - Root `run.sh` menu and `run.toml` defaults for local builds, tests and examples.
 
+### Fixed
+
+- Install native dependencies from the Ubuntu archive on GitHub-hosted runners
+  with `ubuntu.sources`, so unavailable third-party feeds do not block CI.
+
 ## [6.1.0] - 2026-12-13
 
 ### Added
