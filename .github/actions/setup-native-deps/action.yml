@@ -51,9 +51,22 @@ runs:
         # consumer names).
         pkgs="$(sed 's/#.*//' "$GITHUB_ACTION_PATH/../../../ci/native-deps/apt.txt" | xargs)"
         if [ "$KEYRING" = "true" ]; then pkgs="$pkgs gnome-keyring dbus-x11"; fi
-        sudo apt-get update
+
+        apt_get=(sudo apt-get)
+        ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+        if [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && -f "$ubuntu_sources" ]]; then
+          # The hosted Ubuntu image also configures third-party feeds. All
+          # the packages above are in Ubuntu, so a feed such as Microsoft's
+          # must not be a prerequisite for running the build or tests.
+          apt_get+=(
+            -o "Dir::Etc::SourceList=$ubuntu_sources"
+            -o Dir::Etc::SourceParts=/dev/null
+            -o APT::Get::List-Cleanup=false
+          )
+        fi
+        "${apt_get[@]}" update
         # shellcheck disable=SC2086
-        sudo apt-get install -y --no-install-recommends $pkgs
+        "${apt_get[@]}" install -y --no-install-recommends $pkgs
 
     # Bring up the Secret Service the Keychain tests exercise. This has to be
     # a separate step from the build: the session bus and the daemon must
